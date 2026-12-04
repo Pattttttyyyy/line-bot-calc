@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "6bf821502bba09d19dd75e8c5cf476b8a7510b3f",
-  "expected_revision": "line-bot-calc-gh-44768791242-1",
-  "request_id": "deploy-approved-mycard-prefix-20261204"
+  "expected_revision": "",
+  "request_id": "verify-mycard-prefix-deployed-20261204"
 }
