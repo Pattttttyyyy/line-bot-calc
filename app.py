@@ -3239,7 +3239,7 @@ def parse_supplier_stock_in(raw_lines, product_text=""):
     seen = set()
     for index in range(0, len(lines), 2):
         serial, pin = lines[index:index + 2]
-        if not re.fullmatch(r"MC[A-Z0-9]{10}", serial) or not re.fullmatch(r"[A-Z0-9]{12}", pin):
+        if not re.fullmatch(r"(?:MC[A-Z0-9]{10}|[A-Z]{6}[0-9]{6})", serial) or not re.fullmatch(r"[A-Z0-9]{12}", pin):
             raise ValueError("卡號或密碼格式不正確，請確認複製內容完整。")
         if serial in seen:
             raise ValueError("本段有重複卡號，請確認後再入庫。")
