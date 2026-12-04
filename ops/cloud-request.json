@@ -1,6 +1,6 @@
 {
   "mode": "check",
-  "source_sha": "244e43f9bb3ffebbc059908e49491e79a9e042e4",
+  "source_sha": "6bf821502bba09d19dd75e8c5cf476b8a7510b3f",
   "expected_revision": "",
-  "request_id": "verify-admin-sheet-failure-notices-20261120"
+  "request_id": "preflight-mycard-prefix-20261204"
 }
