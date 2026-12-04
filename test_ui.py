@@ -30,6 +30,32 @@ class IntakeTests(unittest.TestCase):
     def test_vendor_my_segment(self):
         p=parse_intake('MyCard 1000｜360 張\n第 1／3 段\n\nMC1234567890\nABCDEF123456','MY1000',self.ns)
         self.assertEqual(p['segment'],(1,3));self.assertEqual(len(p['serials']),1)
+    def test_vendor_my10000_letter_prefix(self):
+        parse=self.ns['parse_supplier_stock_in']
+        for prefix in ('MAEVLR','MFXMTH','MAJXRJ'):
+            with self.subTest(prefix=prefix):
+                card=prefix+'999999'
+                result=parse(['/入庫','MyCard 10000｜1 張',card,'FAKEPIN00001'])
+                self.assertEqual(result['product'],'MY1萬')
+                self.assertEqual(result['serials'],[card+' FAKEPIN00001'])
+    def test_vendor_my10000_twenty_split_pairs(self):
+        lines=['/入庫','MyCard 10000 | 20 張']
+        for n in range(20):lines.extend(['',f'MAEVLR{990000+n:06d}','FAKEPIN00001'])
+        result=self.ns['parse_supplier_stock_in'](lines,'MYCARD10000')
+        self.assertEqual(len(result['serials']),20)
+    def test_vendor_my10000_rejects_invalid_input(self):
+        parse=self.ns['parse_supplier_stock_in']
+        for body in (
+            ['MAEVLR999999','SHORT'],
+            ['MAEVLR99999','FAKEPIN00001'],
+            ['MAEVLR99999A','FAKEPIN00001'],
+            ['MAEVLR999999'],
+            ['MAEVLR999999','FAKEPIN00001','MAEVLR999999','FAKEPIN00002'],
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ValueError):parse(['/入庫','MyCard 10000｜2 張']+body)
+        with self.assertRaises(ValueError):
+            parse(['/入庫','MyCard 10000｜1 張','MAEVLR999999','FAKEPIN00001'],'MY1000')
     def test_raw_shell_leading_zero(self):
         self.assertEqual(parse_intake('\n0123456789012345\n\n1111111111111111\n','貝1000',self.ns)['serials'],['0123456789012345','1111111111111111'])
     def test_supplier_note(self):
