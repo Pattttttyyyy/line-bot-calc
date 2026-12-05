@@ -57,6 +57,39 @@ class PostgreSQLTests(unittest.TestCase):
         self.assertEqual(refunded['amount'],905);self.assertEqual(self.debt(),0)
         self.assertEqual(self.buy('new-price')['amount'],900)
 
+    def xiaoyu(self, amount='905'):
+        group='group:C'+'d'*32
+        self.service.manage(group,USER,'bind-yu','bind','小余',admin=True)
+        self.service.manage(group,USER,'approve-yu','approve',USER,admin=True)
+        self.service.manage(group,USER,'open-yu','enable',admin=True)
+        self.service.calculate(group,USER,'paid-yu','+'+amount,True)
+        return group
+    def test_xiaoyu_prepaid_account_is_independent(self):
+        group=self.xiaoyu()
+        r=self.service.buy(group,USER,'buy-yu',[dict(product_text='MY1000',quantity=1)])
+        self.assertEqual(r['amount'],905);self.assertEqual(r['debt'],0)
+        self.assertEqual(sql('SELECT debt FROM group_credit_accounts WHERE group_id=%s',(GROUP,),True)[0][0],0)
+        self.assertEqual(sql('SELECT sold_to,unit_price FROM transactions',fetch=True)[0],('小余',Decimal('905')))
+        with self.assertRaises(CreditError):self.service.buy(group,USER,'over-yu',[dict(product_text='MY1000',quantity=1)])
+        self.assertEqual(sql('SELECT count(*) FROM transactions',fetch=True)[0][0],1)
+        query=self.service.calculate(group,USER,'query-yu','+0')
+        self.assertEqual(query['credit_limit'],0);self.assertEqual(query['debt'],0)
+    def test_xiaoyu_concurrent_exact_prepaid(self):
+        group=self.xiaoyu()
+        def run(n):
+            try:self.service.buy(group,USER,'yu-'+str(n),[dict(product_text='MY1000',quantity=1)]);return True
+            except CreditError:return False
+        with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(run,range(2)))
+        self.assertEqual(sum(results),1)
+        self.assertEqual(sql('SELECT debt FROM group_credit_accounts WHERE group_id=%s',(group,),True)[0][0],0)
+    def test_xiaoyu_cancel_refunds_to_prepaid(self):
+        group=self.xiaoyu()
+        sale=self.service.buy(group,USER,'buy-yu',[dict(product_text='MY1000',quantity=1)])
+        prompt=self.service.request_cancel(group,USER,'cancel-yu',sale['order_no'],True)
+        r=self.service.confirm_cancel(group,USER,prompt['token'],True)
+        self.assertEqual(r['debt'],-905);self.assertEqual(r['amount'],905)
+        with self.assertRaises(CreditError):self.service.manage(group,USER,'limit-yu','limit','100000',admin=True)
+        self.assertEqual(sql('SELECT debt FROM group_credit_accounts WHERE group_id=%s',(GROUP,),True)[0][0],0)
     def test_sale_and_case(self):
         r=self.buy();self.assertEqual(self.debt(),Decimal('900'));self.assertEqual(r['items'][0]['serials'][0],'FakeMixedCase_1\npinLower_1')
     def test_duplicate(self):

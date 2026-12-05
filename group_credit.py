@@ -13,6 +13,7 @@ import secrets
 MY_FACES = {'MY1000': 1000, 'MY3000': 3000, 'MY5000': 5000, 'MY1萬': 10000}
 RATE = Decimal('0.905')
 TEST_CUSTOMER = '測試'
+PREPAID_CUSTOMER = '小余'
 TEST_CODE = 'test100'
 TEST_FACE = 1000
 MAX_MONEY = Decimal('9999999999999999.99')
@@ -47,7 +48,7 @@ def balance_text(value):
 def customer_products(customer):
     if customer == TEST_CUSTOMER:
         return {TEST_CODE: TEST_FACE}
-    if customer == '軒':
+    if customer in ('軒', PREPAID_CUSTOMER):
         return MY_FACES
     raise CreditError('此客戶尚未設定自助商品與售價。')
 
@@ -71,7 +72,11 @@ def checked_debt(debt, limit, amount, enabled):
         raise CreditError('此群組自助拿卡尚未開放。')
     if limit is None:
         raise CreditError('請管理員先設定欠款上限。')
-    limit = money(limit, positive=True)
+    limit = money(limit)
+    if limit < 0:
+        raise CreditError('欠款額度不能小於0。')
+    if limit == 0 and debt + amount > 0:
+        raise CreditError(f'⛔ 預付款不足：預付款餘額{max(Decimal(0), -money(debt)):,.2f}元；本筆{amount:,.2f}元。請先入款後再拿卡。')
     if debt >= limit or debt + amount > limit:
         raise CreditError(f'⛔ 額度不足：{balance_text(debt)}；欠款上限{limit:,.2f}元；本筆{amount:,.2f}元。請管理員處理後再拿卡。')
     return money(debt + amount)
@@ -123,7 +128,11 @@ class GroupCredit:
         cur.execute('SELECT * FROM group_credit_accounts WHERE group_id=%s FOR UPDATE', (group_id,))
         account = cur.fetchone()
         if not account:
-            raise CreditError('請管理員先在此群組執行 /自助綁定 軒。')
+            raise CreditError('請管理員先在此群組執行 /自助綁定 客戶名稱。')
+        if account['customer'] == PREPAID_CUSTOMER:
+            # Customer policy is enforced on every locked read; no positive
+            # database limit can grant this prepaid-only customer debt.
+            account = dict(account, credit_limit=Decimal('0.00'))
         return account
 
     def _previous(self, cur, group_id, event_id):
@@ -150,8 +159,8 @@ class GroupCredit:
         try:
             with conn.cursor(cursor_factory=self.dict_cursor) as cur:
                 if command == 'bind':
-                    if value not in ('軒', TEST_CUSTOMER):
-                        raise CreditError('目前可綁定軒，或使用 /自助綁定 測試；測試卡原價1000、售價905元。')
+                    if value not in ('軒', PREPAID_CUSTOMER, TEST_CUSTOMER):
+                        raise CreditError('目前可綁定軒、小余或測試；小余採純預付制，MY卡全為9.05折。')
                     cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(group_id,))
                     cur.execute('SELECT 1 FROM bot_ui_admin_groups WHERE group_id=%s',(group_id,))
                     if cur.fetchone():
@@ -174,6 +183,8 @@ class GroupCredit:
                         raise CreditError('已綁定的群組不能藉重新綁定更換客戶。')
                     # Rebinding never resets debt, members, credit limit or enabled state.
                 elif command == 'limit':
+                    if account['customer'] == PREPAID_CUSTOMER:
+                        raise CreditError('小余採純預付制，不能設定賒帳額度；請先登記收款。')
                     limit = money(value, positive=True)
                     cur.execute('UPDATE group_credit_accounts SET credit_limit=%s,updated_at=now() WHERE group_id=%s', (limit,group_id))
                 elif command in ('charge','payment','adjust_credit'):

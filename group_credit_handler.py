@@ -1,7 +1,7 @@
 """Optional LINE adapter; dispatch only when the global feature flag is enabled."""
 import re
 from time import perf_counter, time_ns
-from group_credit import CreditError, GroupCredit, TEST_CUSTOMER, balance_text
+from group_credit import CreditError, GroupCredit, TEST_CUSTOMER, PREPAID_CUSTOMER, balance_text
 
 COMMANDS = {
     '/自助綁定':'bind', '/欠款上限':'limit', '/增加欠款':'charge',
@@ -175,8 +175,10 @@ def handle_group_credit(event, ns):
                 ns['reply'](event,'這則管理指令已處理，不會重複調帳。')
             elif action=='status':
                 limit=result['credit_limit']
-                ns['reply'](event,f"群組客戶：{result['customer']}\n{balance_text(result['debt'])}\n欠款上限："+
-                            (f'{limit:,.2f}元' if limit is not None else '尚未設定')+
+                ns['reply'](event,f"群組客戶：{result['customer']}\n{balance_text(result['debt'])}\n"+
+                            ('帳戶模式：' if result['customer']==PREPAID_CUSTOMER else '欠款上限：')+
+                            ('純預付，不開放欠款' if result['customer']==PREPAID_CUSTOMER else
+                             (f'{limit:,.2f}元' if limit is not None else '尚未設定'))+
                             ('\n自助拿卡：開放' if result['enabled'] else '\n自助拿卡：關閉'))
             else:
                 labels={'bind':'綁定完成；新帳預設0，重新綁定不會歸零',
@@ -185,7 +187,9 @@ def handle_group_credit(event, ns):
                         'enable':'自助拿卡已開放','disable':'自助拿卡已關閉',
                         'approve':'已核准此群組拿卡權限','revoke':'已停止此群組拿卡權限'}
                 hint = ('\n測試群僅可 /test100*數量；每張原價1000、售價905元。\n請設定 /欠款上限 金額、/自助核准 成員ID，最後 /開放自助。'
-                        if action=='bind' and value==TEST_CUSTOMER else '')
+                        if action=='bind' and value==TEST_CUSTOMER else
+                        ('\n小余採純預付制，MY卡全為9.05折。\n請 /自助核准 @成員，收到款項後輸入 +金額，最後 /開放自助。'
+                         if action=='bind' and value==PREPAID_CUSTOMER else ''))
                 ns['reply'](event,f"✅ {labels[action]}\n{balance_text(result['debt'])}"+hint)
             return True
         if command=='/自助撤回':
@@ -209,7 +213,7 @@ def handle_group_credit(event, ns):
         # generic undo, balance commands, stock administration or other customers.
         parsed=ns['parse_quick_sale_message'](normalize_group_sale(text))
         if not parsed or not parsed.get('ok'):
-            raise CreditError('軒群請用 /MY1000*數量、/MY3000*數量、/MY5000*數量、/1萬*數量；測試群請用 /test100*數量。商品英文不分大小寫，數量可用 *、x 或空白分隔。查帳用 /自助帳況，撤回用 /撤回。')
+            raise CreditError('MY卡自助群請用 /MY1000*數量、/MY3000*數量、/MY5000*數量、/1萬*數量；測試群請用 /test100*數量。商品英文不分大小寫，數量可用 *、x 或空白分隔。查帳用 /自助帳況，撤回用 /撤回。')
         result=service.buy(group_id,operator,event_id,parsed['items'],admin)
         if result.get('duplicate'):
             ns['reply'](event,f"這則訊息已處理，不會重複出庫或扣帳。\n訂單：{result.get('order_no') or '請管理員查核'}\n如沒收到卡片，請管理員使用 /自助補發 原訂單編號。")
@@ -282,11 +286,14 @@ def deliver_sale(event,ns,service,group_id,event_id,result):
     testing = result['customer'] == TEST_CUSTOMER
     pending_result=dict(result,sheet_pending=True)
     summary=(f"✅ 出庫並記帳完成\n客戶：{result['customer']}\n訂單：{result['order_no']}\n"
-             f"本筆金額：{result['amount']:,.2f}元\n{balance_text(result['debt'])}\n上限：{result['credit_limit']:,.2f}元")
+             f"本筆金額：{result['amount']:,.2f}元\n{balance_text(result['debt'])}\n"
+             + ("純預付制，先入款再拿卡。" if result['customer']==PREPAID_CUSTOMER else
+                f"上限：{result['credit_limit']:,.2f}元"))
     if testing:
         summary='【測試】\n'+summary+'\n已記錄測試帳；「測試銷售紀錄」接續同步，不計入正式銷售。'
     if result['debt']>=result['credit_limit']:
-        summary+='\n⛔ 已達上限，請管理員登記收款或調帳後再拿卡。'
+        summary+=('\n預付款已用完，請先入款後再拿卡。' if result['customer']==PREPAID_CUSTOMER else
+                  '\n⛔ 已達上限，請管理員登記收款或調帳後再拿卡。')
     summary+='\n試算表接續同步；資料庫已記帳，勿重複下單。'
     try:
         from receipt_cards import reply_receipt

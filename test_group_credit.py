@@ -110,6 +110,15 @@ class PolicyTests(unittest.TestCase):
     def test_my3000(self):self.assertEqual(quote('MY3000',1)[0],D('2715'))
     def test_my5000(self):self.assertEqual(quote('MY5000',1)[0],D('4525'))
     def test_my10000(self):self.assertEqual(quote('MY1萬',1)[0],D('9050'))
+    def test_xiaoyu_prices_without_thousand_discount(self):
+        for code,unit in [('MY1000','905'),('MY3000','2715'),('MY5000','4525'),('MY1萬','9050')]:
+            self.assertEqual(quote(code,2,'小余'),(D(unit),D(unit)*2))
+        self.assertEqual(quote('MY1000',1,'軒')[0],D('900'))
+    def test_prepaid_zero_credit_exact_and_insufficient(self):
+        self.assertEqual(checked_debt(-905,0,905,True),D('0'))
+        for balance in (0,-904,100):
+            with self.assertRaises(CreditError):checked_debt(balance,0,905,True)
+        with self.assertRaises(CreditError):checked_debt(-1000,-1,905,True)
     def test_unknown_product(self):
         with self.assertRaises(CreditError):quote('貝1000',1)
     def test_bad_quantities(self):
@@ -255,6 +264,31 @@ class TransactionTests(unittest.TestCase):
         s.manage(GROUP,USER,'m','charge','20','舊帳',True)
         self.assertTrue(s.manage(GROUP,USER,'m','charge','20','舊帳',True)['duplicate'])
         self.assertEqual(db.state['account']['debt'],D('20'))
+    def test_xiaoyu_can_enable_without_debt_limit(self):
+        db=MemoryDB(limit=None,enabled=False);db.state['account']['customer']='小余'
+        s=service(db);s.manage(GROUP,USER,'open','enable',admin=True)
+        self.assertTrue(db.state['account']['enabled'])
+        with self.assertRaises(CreditError):self.buy(s)
+        self.assertEqual(db.inventory_reads,0)
+    def test_xiaoyu_cannot_be_given_credit(self):
+        db=MemoryDB();db.state['account']['customer']='小余'
+        with self.assertRaises(CreditError):service(db).manage(GROUP,USER,'limit','limit','100000',admin=True)
+        with self.assertRaises(CreditError):self.buy(service(db))
+        self.assertEqual(db.inventory_reads,0)
+    def test_xiaoyu_payment_and_exact_sale_then_stop(self):
+        db=MemoryDB(limit=None);db.state['account']['customer']='小余';s=service(db)
+        s.manage(GROUP,USER,'paid','payment','905','預付款',True)
+        r=self.buy(s);self.assertEqual(r['amount'],D('905'));self.assertEqual(r['debt'],0)
+        self.assertEqual(r['credit_limit'],0)
+        with self.assertRaises(CreditError):self.buy(s,event='over')
+        self.assertEqual(len(db.state['transactions']),1)
+    def test_xiaoyu_concurrent_sales_cannot_overdraw(self):
+        db=MemoryDB(limit=None,debt='-905');db.state['account']['customer']='小余';s=service(db)
+        def buy(i):
+            try:self.buy(s,event=f'yu-{i}');return True
+            except CreditError:return False
+        with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(buy,range(2)))
+        self.assertEqual(sum(results),1);self.assertEqual(db.state['account']['debt'],0)
     def test_rebind_never_resets_debt(self):
         db=MemoryDB(debt='20000');s=service(db);s.manage(GROUP,USER,'m','bind','軒',admin=True)
         self.assertEqual(db.state['account']['debt'],D('20000'))
