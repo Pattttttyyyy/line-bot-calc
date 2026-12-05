@@ -1,6 +1,6 @@
 {
   "mode": "check",
-  "source_sha": "6bf821502bba09d19dd75e8c5cf476b8a7510b3f",
+  "source_sha": "d74719852880d6f2ee05b5aecf21302e4f6017cc",
   "expected_revision": "",
-  "request_id": "verify-mycard-prefix-deployed-20261204"
+  "request_id": "preflight-xiaoyu-prepaid-20261205"
 }
