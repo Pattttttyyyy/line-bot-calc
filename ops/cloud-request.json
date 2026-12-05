@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "d74719852880d6f2ee05b5aecf21302e4f6017cc",
-  "expected_revision": "line-bot-calc-gh-47369202839-1",
-  "request_id": "deploy-approved-xiaoyu-prepaid-20261205"
+  "expected_revision": "",
+  "request_id": "verify-xiaoyu-prepaid-deployed-20261205"
 }
