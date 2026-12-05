@@ -1,6 +1,6 @@
 """Read-only presentation of a committed self-service sale; no accounting writes."""
 from decimal import Decimal, ROUND_HALF_UP
-from group_credit import balance_values, balance_text
+from group_credit import balance_values, balance_text, PREPAID_CUSTOMER
 
 
 def money_text(value):
@@ -13,7 +13,9 @@ def money_text(value):
 def receipt_bubble(result, sheet_ok=True, stock_ok=True):
     amount, debt, limit = (Decimal(str(result[key])) for key in ('amount', 'debt', 'credit_limit'))
     previous = debt - amount
-    if not all(value.is_finite() for value in (amount, debt, limit, previous)) or amount < 0 or limit <= 0:
+    prepaid_only = result['customer'] == PREPAID_CUSTOMER
+    valid_limit = limit == 0 and debt <= 0 if prepaid_only else limit > 0
+    if not all(value.is_finite() for value in (amount, debt, limit, previous)) or amount < 0 or not valid_limit:
         raise ValueError('Invalid committed receipt')
     owed, prepaid = balance_values(debt)
 
@@ -43,7 +45,8 @@ def receipt_bubble(result, sheet_ok=True, stock_ok=True):
             *([row('預付款餘額', 'NT$ ' + money_text(prepaid), True)] if prepaid else []),
             dict(type='separator', margin='md', color='#EEEEEE'),
             text('訂單：' + str(result['order_no'])[:100], size='xxs', color='#999999'),
-            text('已自動記帳，先扣預付款，餘額才列欠款，請勿重複加帳。\n帳況為本筆完成時快照。',
+            text(('已從預付款扣除，請勿重複加帳。\n帳況為本筆完成時快照。' if result['customer']==PREPAID_CUSTOMER else
+                  '已自動記帳，先扣預付款，餘額才列欠款，請勿重複加帳。\n帳況為本筆完成時快照。'),
                  size='xxs', color='#999999')]
     if result.get('sheet_pending'):
         body.append(text('試算表接續同步；資料庫已記帳，請勿重複下單。',size='xxs',color='#999999'))
@@ -51,7 +54,8 @@ def receipt_bubble(result, sheet_ok=True, stock_ok=True):
         body.append(text('測試卡原價 NT$ 1,000，售價 NT$ 905。\n「測試銷售紀錄」另行同步，不計入正式銷售。', size='xxs', color='#999999'))
     if debt >= limit:
         body.append(row('可拿卡總額', 'NT$ 0.00'))
-        body.append(text('已達額度上限，請先聯繫管理員登記收款。', size='xs', color='#D95040'))
+        body.append(text(('預付款已用完，請先入款後再拿卡。' if result['customer']==PREPAID_CUSTOMER else
+                          '已達額度上限，請先聯繫管理員登記收款。'), size='xs', color='#D95040'))
     if not sheet_ok or not stock_ok:
         body.append(text('試算表尚未同步完整；出庫與欠款已記錄，勿重複下單或加帳。',
                          size='xs', color='#D95040'))

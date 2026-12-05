@@ -46,6 +46,14 @@ class ReceiptTests(unittest.TestCase):
         data=json.dumps(receipt_bubble(result()),ensure_ascii=False)
         for value in ('FAKE_MiXeD','PIN_FAKE','serial','user_id','action','button','quickReply','quick_reply'):
             self.assertNotIn(value,data)
+    def test_xiaoyu_receipt_and_calculator_show_prepaid_zero(self):
+        from receipt_cards import calculator_bubble
+        r=result();r.update(customer='小余',credit_limit=D('0'),debt=D('0'))
+        data=json.dumps(receipt_bubble(r),ensure_ascii=False)
+        self.assertIn('預付款已用完',data);self.assertNotIn('已達額度上限',data)
+        r.update(amount=D('0'),previous_debt=D('-905'),debt=D('-905'),expression='+0',note='',enabled=True)
+        data=json.dumps(calculator_bubble(r),ensure_ascii=False)
+        self.assertIn('可拿卡總額',data);self.assertIn('905.00',data)
     def test_reaching_limit_is_clear(self):
         r=result();r['credit_limit']=r['debt']
         data=json.dumps(receipt_bubble(r),ensure_ascii=False)
