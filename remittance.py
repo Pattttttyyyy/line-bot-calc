@@ -30,12 +30,12 @@ COMMANDS = ('/匯款查詢', '/匯款入帳', '/匯款作廢')
 def parse_receipt(raw):
     t = unicodedata.normalize('NFKC', raw)
     t = re.sub(r'[ \t\u3000]+', '', t)
-    if '匯款辨識' in t or not re.search(r'轉帳|匯款|轉出|轉入', t):
+    if '匯款辨識' in t or not re.search(r'轉帳|匯款|轉出|轉入|付款金額|收款資訊', t):
         return None  # Do not interpret screenshots of the bot or ordinary photos.
     if not re.search(r'成功|完成|交易明細|交易結果', t):
         return None
     number = r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?'
-    amounts = re.findall(r'(?:轉帳金額|匯款金額|交易金額|轉出金額)[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')(?![0-9.,])', t, re.I)
+    amounts = re.findall(r'(?:轉帳金額|匯款金額|交易金額|轉出金額|付款金額)[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')(?![0-9.,])', t, re.I)
     amount = None
     if len(set(amounts)) == 1:
         try:
@@ -54,14 +54,14 @@ def parse_receipt(raw):
     def section(label, stop):
         m = re.search(label + r'[:：]?\s*(.*?)(?=' + stop + r'|$)', t, re.S)
         return m[1] if m else ''
-    payer = section(r'(?:轉出帳號|付款帳號|扣款帳號)', r'餘額|轉入帳號|收款帳號|手續費|轉入戶名')
-    payee = section(r'(?:轉入帳號|收款帳號)', r'轉入戶名|收款戶名|手續費|備註|留言|展開')
+    payer = section(r'(?:轉出帳號|付款帳號|扣款帳號)', r'餘額|轉入帳號|收款帳號|手續費|轉入戶名|收款資訊')
+    payee = section(r'(?:收款資訊|轉入帳號|收款帳號)', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開')
     def tail(block, n):
         groups = re.findall(r'[0-9*＊•●xX-]{' + str(n) + r',}', block)
         candidates = [re.sub(r'\D', '', v)[-n:] for v in groups if re.search(r'\d{' + str(n) + r'}$', v)]
         return candidates[0] if len(set(candidates)) == 1 else None
     banks = re.findall(r'(?:臺灣|台灣|永豐|中國信託|台新|國泰世華|玉山|凱基|三信|第一|合作金庫|華南|彰化|兆豐|台北富邦|臺北富邦|新光|聯邦|遠東|元大|上海|土地|台中|高雄|王道|星展|渣打|滙豐|匯豐)(?:商業)?銀行|中華郵政|郵局|LINEBank', payee)
-    fee_match = re.search(r'手續費[:：]?\s*(?:NT\$|\$)?\s*(' + number + r')', t)
+    fee_match = re.search(r'手續費[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')', t)
     fee = None
     if fee_match:
         try:
@@ -92,7 +92,14 @@ def ocr_image(data):
                 result = subprocess.run(['tesseract', path, 'stdout', '-l', 'chi_tra+eng', '--psm', '3'],
                                         env=dict(os.environ, OMP_THREAD_LIMIT='1'),
                                         capture_output=True, text=True, timeout=18, check=True)
-                return parse_receipt(result.stdout)
+                fields = parse_receipt(result.stdout)
+                if fields is None:
+                    # Some banks use a compact column layout missed by PSM 3.
+                    result = subprocess.run(['tesseract', path, 'stdout', '-l', 'chi_tra+eng', '--psm', '6'],
+                                            env=dict(os.environ, OMP_THREAD_LIMIT='1'),
+                                            capture_output=True, text=True, timeout=8, check=True)
+                    fields = parse_receipt(result.stdout)
+                return fields
     except CreditError:
         raise
     except Exception:
@@ -307,6 +314,7 @@ def handle_image(event, ns):
         data = download_image(event_id, ns['CHANNEL_ACCESS_TOKEN'])
         fields = ocr_image(data)
         if fields is None:
+            ns['reply'](event, '未辨識到匯款資料；本次未建立紀錄、未加帳。請傳銀行原始清晰截圖，避免使用聊天室翻拍或縮圖。')
             return
         saved = service.save(group,user,event_id,admin,data,fields)
         if saved.get('duplicate'):
