@@ -1,0 +1,108 @@
+import io
+import subprocess
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from PIL import Image
+from group_credit import CreditError
+from remittance import (parse_receipt, ocr_image, download_image, handle_image,
+                        handle_text, receipt_text, sync_receipts, KINDS)
+
+RAW = '''交易成功
+交易日期 2026/01/02 12:34:56
+轉帳金額
+$5,000
+轉出帳號 臺幣活期存款
+000**0*1234
+餘額 ****
+轉入帳號
+807 永豐商業銀行
+00000000000123
+轉入戶名 測試商店
+手續費 $15
+'''
+
+
+class ReceiptParsingTests(unittest.TestCase):
+    def test_bank_fields_not_fee_or_balance(self):
+        r=parse_receipt(RAW)
+        self.assertEqual(r,dict(amount='5000.00',when='2026/01/02 12:34:56',
+                               payer_tail='1234',bank='永豐商業銀行',payee_tail='00123',fee='15.00'))
+        self.assertNotIn('00000000000123',str(r))
+    def test_roc_and_full_width(self):
+        r=parse_receipt(RAW.replace('2026/01/02','115年01月02日').replace('5,000','５，０００'))
+        self.assertEqual(r['when'],'2026/01/02 12:34:56');self.assertEqual(r['amount'],'5000.00')
+    def test_unknown_or_multiple_amounts_never_guessed(self):
+        self.assertIsNone(parse_receipt(RAW+'轉帳金額 $200')['amount'])
+        self.assertIsNone(parse_receipt(RAW.replace('轉帳金額','金額'))['amount'])
+    def test_invalid_date_stays_unknown(self):
+        self.assertIsNone(parse_receipt(RAW.replace('01/02','02/30'))['when'])
+    def test_no_bank_details_is_not_zero(self):
+        r=parse_receipt('轉帳成功\n轉帳金額 50')
+        self.assertEqual(r['amount'],'50.00');self.assertIsNone(r['payee_tail']);self.assertIsNone(r['fee'])
+    def test_ordinary_photo_and_bot_screenshot_ignored(self):
+        for t in ('我的午餐700元','轉帳失敗\n轉帳金額700','匯款辨識｜待核對\n'+RAW):
+            self.assertIsNone(parse_receipt(t))
+    def test_ocr_cleans_temp_image_and_limits_work(self):
+        image=io.BytesIO();Image.new('RGB',(300,500),'white').save(image,format='PNG')
+        with patch('remittance.subprocess.run',return_value=SimpleNamespace(stdout=RAW)) as run:
+            self.assertEqual(ocr_image(image.getvalue())['amount'],'5000.00')
+            self.assertEqual(run.call_args.kwargs['timeout'],18)
+            self.assertIn('chi_tra+eng',run.call_args.args[0])
+            from pathlib import Path
+            self.assertFalse(Path(run.call_args.args[0][1]).exists())
+    def test_ocr_timeout_or_invalid_image_never_credits(self):
+        image=io.BytesIO();Image.new('RGB',(10,10)).save(image,format='PNG')
+        with patch('remittance.subprocess.run',side_effect=subprocess.TimeoutExpired('tesseract',18)):
+            with self.assertRaises(CreditError):ocr_image(image.getvalue())
+        with self.assertRaises(CreditError):ocr_image(b'not-an-image')
+    def test_arbitrary_message_url_rejected(self):
+        with self.assertRaises(CreditError):download_image('https://attacker.example','TOKEN')
+    def test_pending_text_cannot_claim_bank_settlement(self):
+        r=dict(parse_receipt(RAW),reference='R'+'A'*16,state=KINDS[0])
+        t=receipt_text(r);self.assertIn('不會自動加帳',t);self.assertIn('/匯款入帳',t)
+
+
+class ReceiptRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.event=SimpleNamespace(message=SimpleNamespace(id='1234',text='/匯款查詢'))
+        self.ns=dict(get_context_id=Mock(return_value='group:C'+'a'*32),get_operator=Mock(return_value='U'+'b'*32),
+                     is_admin=Mock(return_value=False),reply=Mock(),CHANNEL_ACCESS_TOKEN='FAKE')
+        self.service=Mock();self.service.allowed.return_value=True;self.service.recent.return_value=[]
+        self.patch=patch('remittance.service_for',return_value=self.service);self.patch.start();self.addCleanup(self.patch.stop)
+    def test_unbound_and_other_customer_images_not_downloaded(self):
+        self.service.allowed.return_value=False
+        with patch('remittance.download_image') as download:
+            handle_image(self.event,self.ns);download.assert_not_called()
+        self.ns['reply'].assert_not_called()
+    def test_receipt_creates_pending_only_not_review(self):
+        r=dict(parse_receipt(RAW),reference='R'+'A'*16,state=KINDS[0]);self.service.save.return_value=r
+        with patch('remittance.download_image',return_value=b'fake'),patch('remittance.ocr_image',return_value=parse_receipt(RAW)),patch('remittance.sync_receipts'):
+            handle_image(self.event,self.ns)
+        self.service.review.assert_not_called();self.assertIn('尚未核對',self.ns['reply'].call_args.args[1])
+    def test_duplicate_other_group_does_not_leak_reference(self):
+        self.service.save.return_value=dict(duplicate=True,reference=None)
+        with patch('remittance.download_image',return_value=b'fake'),patch('remittance.ocr_image',return_value=parse_receipt(RAW)):
+            handle_image(self.event,self.ns)
+        self.assertNotIn('原編號',self.ns['reply'].call_args.args[1]);self.service.review.assert_not_called()
+    def test_webhook_replay_retries_sheet_not_ocr(self):
+        r=dict(parse_receipt(RAW),reference='R'+'A'*16,state=KINDS[0]);self.service.recent.return_value=[r]
+        with patch('remittance.download_image') as download,patch('remittance.sync_receipts') as sync:
+            handle_image(self.event,self.ns);download.assert_not_called();sync.assert_called_once()
+    def test_query_does_not_review(self):
+        with patch('remittance.sync_receipts'):self.assertTrue(handle_text(self.event,self.ns))
+        self.service.review.assert_not_called()
+    def test_non_admin_identity_passed_to_service_not_promoted(self):
+        self.event.message.text='/匯款入帳 R'+'A'*16+' 5000'
+        self.service.review.side_effect=CreditError('只有管理員')
+        self.assertTrue(handle_text(self.event,self.ns));self.assertFalse(self.service.review.call_args.args[3])
+    def test_sheet_failure_does_not_erase_pending(self):
+        ns=dict(spreadsheet=Mock());ns['spreadsheet'].worksheet.side_effect=RuntimeError('FAKE')
+        self.assertFalse(sync_receipts([], 'group:FAKE', ns))
+    def test_sheet_preserves_account_tail_leading_zero_and_idempotence(self):
+        sheet=Mock();sheet.col_values.return_value=['編號','R'+'A'*16]
+        ns=dict(spreadsheet=Mock());ns['spreadsheet'].worksheet.return_value=sheet
+        r=dict(parse_receipt(RAW),reference='R'+'A'*16,state=KINDS[0],payee_tail='00123')
+        self.assertTrue(sync_receipts([r],'group:FAKE',ns));sheet.append_row.assert_not_called()
+        self.assertEqual(sheet.update.call_args.kwargs['value_input_option'],'RAW')
+        self.assertEqual(sheet.update.call_args.kwargs['values'][0][6],'00123')
