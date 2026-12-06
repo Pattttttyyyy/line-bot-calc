@@ -29,6 +29,30 @@ class ReceiptParsingTests(unittest.TestCase):
         self.assertEqual(r,dict(amount='5000.00',when='2026/01/02 12:34:56',
                                payer_tail='1234',bank='永豐商業銀行',payee_tail='00123',fee='15.00'))
         self.assertNotIn('00000000000123',str(r))
+    def test_payment_layout_with_recipient_section(self):
+        raw = """單筆轉帳
+交易成功
+付款金額 TWD 8,000
+付款日期 2026/01/02 12:34:56
+付款帳號 000****1234
+手續費 TWD 15
+收款資訊
+收款銀行代碼 008 華南銀行
+收款帳號 00000000000123
+收款人戶名 測試商店
+"""
+        r=parse_receipt(raw)
+        self.assertEqual(r['amount'],'8000.00')
+        self.assertEqual(r['payee_tail'],'00123')
+        self.assertEqual(r['payer_tail'],'1234')
+        self.assertEqual(r['bank'],'華南銀行')
+        self.assertEqual(r['fee'],'15.00')
+    def test_ocr_retries_compact_layout(self):
+        image=io.BytesIO();Image.new('RGB',(300,500),'white').save(image,format='PNG')
+        with patch('remittance.subprocess.run',side_effect=[SimpleNamespace(stdout=''),SimpleNamespace(stdout=RAW)]) as run:
+            self.assertEqual(ocr_image(image.getvalue())['amount'],'5000.00')
+            self.assertEqual(run.call_count,2)
+            self.assertEqual(run.call_args.args[0][-1],'6')
     def test_roc_and_full_width(self):
         r=parse_receipt(RAW.replace('2026/01/02','115年01月02日').replace('5,000','５，０００'))
         self.assertEqual(r['when'],'2026/01/02 12:34:56');self.assertEqual(r['amount'],'5000.00')
@@ -80,6 +104,12 @@ class ReceiptRoutingTests(unittest.TestCase):
         with patch('remittance.download_image',return_value=b'fake'),patch('remittance.ocr_image',return_value=parse_receipt(RAW)),patch('remittance.sync_receipts'):
             handle_image(self.event,self.ns)
         self.service.review.assert_not_called();self.assertIn('尚未核對',self.ns['reply'].call_args.args[1])
+    def test_unrecognized_image_replies_without_writing(self):
+        with patch('remittance.download_image',return_value=b'fake'),patch('remittance.ocr_image',return_value=None):
+            handle_image(self.event,self.ns)
+        self.service.save.assert_not_called()
+        self.service.review.assert_not_called()
+        self.assertIn('未加帳',self.ns['reply'].call_args.args[1])
     def test_duplicate_other_group_does_not_leak_reference(self):
         self.service.save.return_value=dict(duplicate=True,reference=None)
         with patch('remittance.download_image',return_value=b'fake'),patch('remittance.ocr_image',return_value=parse_receipt(RAW)):
