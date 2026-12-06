@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "15e9e11336c27a7daa39b48a7ec7493a7b862fbd",
-  "expected_revision": "line-bot-calc-gh-47657832640-1",
-  "request_id": "fix-payment-receipt-layout-20261206"
+  "expected_revision": "",
+  "request_id": "verified-receipt-layout-deployed-47669320341"
 }
