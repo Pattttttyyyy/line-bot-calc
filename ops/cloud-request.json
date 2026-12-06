@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "3aa281bfa0aa0a765f307d7a525f6bc7fb7cacb3",
-  "expected_revision": "line-bot-calc-gh-47487786087-1",
-  "request_id": "deploy-remittance-review-20261206"
+  "expected_revision": "",
+  "request_id": "verified-remittance-deployed-47657832640-20261206"
 }
