@@ -43,6 +43,74 @@ class PostgreSQLTests(unittest.TestCase):
         self.service.manage(GROUP,USER,'enable','enable',admin=True)
     def buy(self,event='sale',qty=1):
         return self.service.buy(GROUP,USER,event,[dict(product_text='MY1000',quantity=qty)])
+    def receipt(self, group=GROUP, event='receipt', data=b'FAKE_IMAGE', **override):
+        from remittance import Remittances
+        fields=dict(amount='5000.00',when='2026/01/02 12:34:56',payer_tail='1234',bank='永豐商業銀行',payee_tail='00123',fee='15.00')
+        fields.update(override)
+        return Remittances(self.service).save(group,USER,event,True,data,fields)
+    def test_remittance_pending_never_changes_balance_or_inventory(self):
+        r=self.receipt()
+        self.assertEqual(self.debt(),0);self.assertEqual(sql('SELECT count(*) FROM transactions',fetch=True)[0][0],0)
+        self.assertEqual(sql("SELECT count(*) FROM serials WHERE status='available'",fetch=True)[0][0],4)
+        self.assertEqual(r['state'],'remittance_pending')
+    def test_remittance_confirm_admin_only_and_exact_amount(self):
+        from remittance import Remittances
+        r=self.receipt();s=Remittances(self.service)
+        for admin,amount in [(False,'5000'),(True,'5001')]:
+            with self.assertRaises(CreditError):s.review(GROUP,USER,'confirm',admin,r['reference'],amount)
+        self.assertEqual(self.debt(),0)
+        confirmed=s.review(GROUP,USER,'confirmed',True,r['reference'],'5000')
+        self.assertEqual(confirmed['debt'],-5000)
+        self.assertEqual(sql("SELECT count(*) FROM group_credit_events WHERE kind='payment'",fetch=True)[0][0],1)
+        with self.assertRaises(CreditError):s.review(GROUP,USER,'repeat',True,r['reference'],'5000')
+        self.assertEqual(self.debt(),-5000)
+    def test_remittance_concurrent_confirmation_once(self):
+        from remittance import Remittances
+        r=self.receipt();s=Remittances(self.service)
+        def confirm(i):
+            try:s.review(GROUP,USER,'confirm-'+str(i),True,r['reference'],'5000');return True
+            except CreditError:return False
+        with ThreadPoolExecutor(max_workers=2) as p:results=list(p.map(confirm,range(2)))
+        self.assertEqual(sum(results),1);self.assertEqual(self.debt(),-5000)
+    def test_remittance_same_picture_and_transaction_deduplicated(self):
+        r=self.receipt();self.assertTrue(self.receipt(event='copy')['duplicate'])
+        duplicate=self.receipt(event='recompressed',data=b'OTHER_BYTES')
+        self.assertTrue(duplicate['duplicate']);self.assertEqual(duplicate['reference'],r['reference'])
+        self.assertEqual(self.debt(),0)
+    def test_remittance_customer_and_group_isolation(self):
+        from remittance import Remittances
+        other=self.xiaoyu('1');s=Remittances(self.service);r=self.receipt()
+        self.assertTrue(self.receipt(group=other,event='same-in-other',data=b'OTHER_BYTES')['duplicate'])
+        self.assertIsNone(self.receipt(group=other,event='again',data=b'OTHER_BYTES')['reference'])
+        with self.assertRaises(CreditError):s.review(other,USER,'cross',True,r['reference'],'5000')
+        fresh=self.receipt(group=other,event='fresh',data=b'NEW',when='2026/01/02 12:36:00')
+        s.review(other,USER,'fresh-confirm',True,fresh['reference'],'5000')
+        self.assertEqual(self.debt(),0)
+        self.assertEqual(sql('SELECT debt FROM group_credit_accounts WHERE group_id=%s',(other,),True)[0][0],-5001)
+    def test_remittance_void_missing_data_and_undo(self):
+        from remittance import Remittances
+        s=Remittances(self.service);r=self.receipt(when=None)
+        with self.assertRaises(CreditError):s.review(GROUP,USER,'bad',True,r['reference'],'5000')
+        s.review(GROUP,USER,'void',True,r['reference'],void=True)
+        self.assertEqual(self.debt(),0)
+        with self.assertRaises(CreditError):s.review(GROUP,USER,'bad2',True,r['reference'],'5000')
+        good=self.receipt(event='good',data=b'good')
+        s.review(GROUP,USER,'ok',True,good['reference'],'5000')
+        from ledger_controls import undo_previous
+        undo_previous(self.service,GROUP,USER,'undo-paid',True)
+        self.assertEqual(self.debt(),0)
+        with self.assertRaises(CreditError):s.review(GROUP,USER,'no-recredit',True,good['reference'],'5000')
+    def test_remittance_does_not_match_unknown_fields_as_wildcards(self):
+        r=self.receipt(when=None)
+        another=self.receipt(event='other',data=b'NEW',when=None)
+        self.assertNotEqual(another['reference'],r['reference'])
+    def test_remittance_nonmembers_and_other_customers_denied(self):
+        from remittance import Remittances
+        s=Remittances(self.service)
+        with self.assertRaises(CreditError):s.allowed(GROUP,'U'+'f'*32,False)
+        sql("UPDATE group_credit_accounts SET customer='測試' WHERE group_id=%s",(GROUP,))
+        self.assertFalse(s.allowed(GROUP,USER,True))
+        with self.assertRaises(CreditError):self.receipt()
     def debt(self):return sql('SELECT debt FROM group_credit_accounts',fetch=True)[0][0]
     def test_historical_sale_refund_keeps_original_905_after_rate_change(self):
         old=self.buy('historical')

@@ -39,7 +39,7 @@ from linebot.v3.messaging import (
     PushMessageRequest,
     TextMessage,
 )
-from linebot.v3.webhooks import MessageEvent, TextMessageContent, PostbackEvent
+from linebot.v3.webhooks import MessageEvent, TextMessageContent, ImageMessageContent, PostbackEvent
 
 
 app = Flask(__name__)
@@ -4260,6 +4260,13 @@ def callback():
 # LINE 指令
 # ==================================================
 
+@handler.add(MessageEvent, message=ImageMessageContent)
+def handle_remittance_image(event):
+    if os.getenv("GROUP_SELF_SERVICE_ENABLED", "0") == "1":
+        from remittance import handle_image
+        handle_image(event, globals())
+
+
 @handler.add(
     MessageEvent,
     message=TextMessageContent,
@@ -4297,6 +4304,9 @@ def handle_message(event):
         # Optional group credit flow. Default off; a registered group must never
         # fall through to legacy sales or generic undo and bypass its debt limit.
         if os.getenv("GROUP_SELF_SERVICE_ENABLED", "0") == "1":
+            from remittance import handle_text as handle_remittance_text
+            if handle_remittance_text(event, globals()):
+                return
             if try_fast_group_sale(event, globals()):
                 return
             if handle_ui_text(event, globals()):
