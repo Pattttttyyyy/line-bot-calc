@@ -14,6 +14,13 @@ MY_FACES = {'MY1000': 1000, 'MY3000': 3000, 'MY5000': 5000, 'MY1萬': 10000}
 RATE = Decimal('0.905')
 TEST_CUSTOMER = '測試'
 PREPAID_CUSTOMER = '小余'
+LEDGER_PREFIX = '記帳:'
+
+
+def ledger_only(customer):
+    return isinstance(customer, str) and customer.startswith(LEDGER_PREFIX)
+
+
 TEST_CODE = 'test100'
 TEST_FACE = 1000
 MAX_MONEY = Decimal('9999999999999999.99')
@@ -158,8 +165,12 @@ class GroupCredit:
         conn = self.get_db()
         try:
             with conn.cursor(cursor_factory=self.dict_cursor) as cur:
-                if command == 'bind':
-                    if value not in ('軒', PREPAID_CUSTOMER, TEST_CUSTOMER):
+                if command in ('bind','bind_ledger'):
+                    if command == 'bind_ledger':
+                        if not isinstance(value, str) or not re.fullmatch(r'[^\s:#/]{1,40}', value):
+                            raise CreditError('請提供1至40字客戶名稱，不含空白或特殊分隔符。')
+                        value = LEDGER_PREFIX + value
+                    elif value not in ('軒', PREPAID_CUSTOMER, TEST_CUSTOMER):
                         raise CreditError('目前可綁定軒、小余或測試；小余採純預付制，MY卡全為9.05折。')
                     cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(group_id,))
                     cur.execute('SELECT 1 FROM bot_ui_admin_groups WHERE group_id=%s',(group_id,))
@@ -178,11 +189,13 @@ class GroupCredit:
                     return previous
                 debt = money(account['debt'])
                 delta = Decimal('0')
-                if command == 'bind':
+                if command in ('bind','bind_ledger'):
                     if account['customer'] != value:
                         raise CreditError('已綁定的群組不能藉重新綁定更換客戶。')
                     # Rebinding never resets debt, members, credit limit or enabled state.
                 elif command == 'limit':
+                    if ledger_only(account['customer']):
+                        raise CreditError('純記帳群不設定欠款上限。')
                     if account['customer'] == PREPAID_CUSTOMER:
                         raise CreditError('小余採純預付制，不能設定賒帳額度；請先登記收款。')
                     limit = money(value, positive=True)
@@ -195,10 +208,14 @@ class GroupCredit:
                     debt = money(debt + delta)
                     cur.execute('UPDATE group_credit_accounts SET debt=%s,updated_at=now() WHERE group_id=%s', (debt,group_id))
                 elif command in ('enable','disable'):
+                    if ledger_only(account['customer']):
+                        raise CreditError('純記帳群不開放自助拿卡。')
                     if command == 'enable' and account['credit_limit'] is None:
                         raise CreditError('請先設定欠款上限，不能無上限開放。')
                     cur.execute('UPDATE group_credit_accounts SET enabled=%s,updated_at=now() WHERE group_id=%s', (command=='enable',group_id))
                 elif command in ('approve','revoke'):
+                    if ledger_only(account['customer']):
+                        raise CreditError('純記帳群不開放拿卡權限。')
                     if not re.fullmatch(r'U[0-9a-fA-F]{32}',str(value)):
                         raise CreditError('請提供有效LINE User ID。')
                     cur.execute('''INSERT INTO group_credit_members(group_id,line_user_id,active)
@@ -230,6 +247,8 @@ class GroupCredit:
         try:
             with conn.cursor(cursor_factory=self.dict_cursor) as cur:
                 account = self._account(cur, group_id)
+                if ledger_only(account['customer']):
+                    raise CreditError('純記帳群不提供自助拿卡。')
                 can_buy(cur, account, operator, admin)
                 previous = self._previous(cur, group_id, event_id)
                 if previous:
