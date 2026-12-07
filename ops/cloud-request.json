@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "aa4ffdf44ed4945aa650b0d51504d2413db20a87",
-  "expected_revision": "line-bot-calc-gh-47751817436-1",
-  "request_id": "inventory-priority-20261207"
+  "expected_revision": "",
+  "request_id": "verified-priority-deployed-47771703057"
 }
