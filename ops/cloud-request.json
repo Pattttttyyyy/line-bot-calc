@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "a5a1bed790990f3298f4a55a275e21086e622c3a",
-  "expected_revision": "line-bot-calc-gh-47771703057-1",
-  "request_id": "fix-sales-append-anchor-20261208"
+  "expected_revision": "line-bot-calc-gh-47873007665-1",
+  "request_id": "sales-append-anchor-deployed-20261208"
 }
