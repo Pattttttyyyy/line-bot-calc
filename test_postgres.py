@@ -26,7 +26,7 @@ class PostgreSQLTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         sql('''CREATE TABLE products(id SERIAL PRIMARY KEY,code TEXT UNIQUE NOT NULL,active BOOLEAN DEFAULT TRUE,name TEXT DEFAULT '');
-        CREATE TABLE serials(id SERIAL PRIMARY KEY,product_id INTEGER REFERENCES products(id),serial TEXT UNIQUE NOT NULL,status TEXT NOT NULL,sold_to TEXT,order_no TEXT,sold_at TIMESTAMPTZ,operator TEXT,batch_no TEXT);
+        CREATE TABLE serials(issue_priority INTEGER NOT NULL DEFAULT 0,id SERIAL PRIMARY KEY,product_id INTEGER REFERENCES products(id),serial TEXT UNIQUE NOT NULL,status TEXT NOT NULL,sold_to TEXT,order_no TEXT,sold_at TIMESTAMPTZ,operator TEXT,batch_no TEXT);
         CREATE TABLE stock_actions(id SERIAL PRIMARY KEY,group_id TEXT,action_type TEXT,ref_no TEXT,operator TEXT,note TEXT);
         CREATE TABLE transactions(id SERIAL PRIMARY KEY,order_no TEXT UNIQUE,product_id INTEGER REFERENCES products(id),sold_to TEXT,quantity INTEGER,operator TEXT,group_id TEXT,sale_batch_no TEXT,unit_price NUMERIC,sale_amount NUMERIC,created_at TIMESTAMPTZ DEFAULT now());''')
         sql(Path(__file__).with_name('migration.sql').read_text())
@@ -48,6 +48,26 @@ class PostgreSQLTests(unittest.TestCase):
         fields=dict(amount='5000.00',when='2026/01/02 12:34:56',payer_tail='1234',bank='永豐商業銀行',payee_tail='00123',fee='15.00')
         fields.update(override)
         return Remittances(self.service).save(group,USER,event,True,data,fields)
+    def test_issue_priority_precedes_fifo_without_changing_ids(self):
+        before=sql('SELECT id,serial FROM serials ORDER BY id',fetch=True)
+        sql('UPDATE serials SET issue_priority=10 WHERE id IN (3,4)')
+        self.assertEqual(sql('SELECT id,serial FROM serials ORDER BY id',fetch=True),before)
+        sale=self.buy(qty=3)
+        self.assertEqual(sale['items'][0]['serials'],[before[i][1] for i in (2,3,0)])
+    def test_legacy_issue_priority_precedes_fifo(self):
+        tree=ast.parse(Path(__file__).with_name('app.py').read_text())
+        queries=[]
+        for fn in tree.body:
+            if isinstance(fn,ast.FunctionDef):
+                for node in ast.walk(fn):
+                    if isinstance(node,ast.Constant) and isinstance(node.value,str):
+                        q=node.value
+                        if 'SELECT id, serial' in q and "status = 'available'" in q and 'FOR UPDATE SKIP LOCKED' in q:
+                            queries.append(q)
+        self.assertEqual(len(queries),2)
+        sql('UPDATE serials SET issue_priority=10 WHERE id=4')
+        for query in queries:
+            self.assertEqual(sql(query,(1,2),True)[0][0],4)
     def test_ledger_only_group_isolation_and_remittance(self):
         from remittance import Remittances
         group='group:C'+'e'*32
