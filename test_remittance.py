@@ -24,6 +24,36 @@ $5,000
 
 
 class ReceiptParsingTests(unittest.TestCase):
+    def test_separate_recipient_bank_and_account_layout(self):
+        raw = """轉帳成功
+轉出帳號 000000008428
+轉入銀行 016 高雄銀行
+轉入帳號 000000037871
+戶名 測試商店
+別名
+轉帳金額 905
+交易序號 1151208TR00000000
+轉帳日期 115/12/07 17:06:29
+手續費 10
+可用餘額 已自動隱藏"""
+        self.assertEqual(parse_receipt(raw),dict(amount='905.00',when='2026/12/07 17:06:29',
+                                                payer_tail='8428',bank='高雄銀行',payee_tail='37871',fee='10.00'))
+
+    def test_incomplete_parse_retries_and_preserves_conflicts(self):
+        image=io.BytesIO();Image.new('RGB',(300,500),'white').save(image,format='PNG')
+        first='轉帳成功\\n交易日期 2026/01/02 12:34:56'
+        with patch('remittance.subprocess.run',side_effect=[SimpleNamespace(stdout=first),SimpleNamespace(stdout=RAW)]) as run:
+            self.assertEqual(ocr_image(image.getvalue()),parse_receipt(RAW))
+            self.assertEqual(run.call_count,2)
+        with patch('remittance.subprocess.run',side_effect=[SimpleNamespace(stdout=first+'\\n轉帳金額 6000'),SimpleNamespace(stdout=RAW)]):
+            self.assertIsNone(ocr_image(image.getvalue())['amount'])
+
+    def test_second_pass_timeout_preserves_first_partial_result(self):
+        image=io.BytesIO();Image.new('RGB',(300,500),'white').save(image,format='PNG')
+        first='轉帳成功\\n交易日期 2026/01/02 12:34:56'
+        with patch('remittance.subprocess.run',side_effect=[SimpleNamespace(stdout=first),subprocess.TimeoutExpired('tesseract',8)]):
+            self.assertEqual(ocr_image(image.getvalue()),parse_receipt(first))
+
     def test_bank_fields_not_fee_or_balance(self):
         r=parse_receipt(RAW)
         self.assertEqual(r,dict(amount='5000.00',when='2026/01/02 12:34:56',

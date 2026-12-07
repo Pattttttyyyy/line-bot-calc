@@ -54,13 +54,14 @@ def parse_receipt(raw):
     def section(label, stop):
         m = re.search(label + r'[:：]?\s*(.*?)(?=' + stop + r'|$)', t, re.S)
         return m[1] if m else ''
-    payer = section(r'(?:轉出帳號|付款帳號|扣款帳號)', r'餘額|轉入帳號|收款帳號|手續費|轉入戶名|收款資訊')
-    payee = section(r'(?:收款資訊|轉入帳號|收款帳號)', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開')
+    payer = section(r'(?:轉出帳[號号]|付款帳[號号]|扣款帳[號号])', r'餘額|轉入銀行|收款銀行|轉入帳[號号]|收款帳[號号]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額')
+    payee = section(r'(?:收款資訊|轉入帳[號号]|收款帳[號号])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|別名')
+    bank_section = section(r'(?:轉入銀行|收款銀行)(?:代碼)?', r'轉入帳[號号]|收款帳[號号]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
     def tail(block, n):
         groups = re.findall(r'[0-9*＊•●xX-]{' + str(n) + r',}', block)
         candidates = [re.sub(r'\D', '', v)[-n:] for v in groups if re.search(r'\d{' + str(n) + r'}$', v)]
         return candidates[0] if len(set(candidates)) == 1 else None
-    banks = re.findall(r'(?:臺灣|台灣|永豐|中國信託|台新|國泰世華|玉山|凱基|三信|第一|合作金庫|華南|彰化|兆豐|台北富邦|臺北富邦|新光|聯邦|遠東|元大|上海|土地|台中|高雄|王道|星展|渣打|滙豐|匯豐)(?:商業)?銀行|中華郵政|郵局|LINEBank', payee)
+    banks = re.findall(r'(?:臺灣|台灣|永豐|中國信託|台新|國泰世華|玉山|凱基|三信|第一|合作金庫|華南|彰化|兆豐|台北富邦|臺北富邦|新光|聯邦|遠東|元大|上海|土地|台中|高雄|王道|星展|渣打|滙豐|匯豐)(?:商業)?銀行|中華郵政|郵局|LINEBank', bank_section or payee)
     fee_match = re.search(r'手續費[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')', t)
     fee = None
     if fee_match:
@@ -73,8 +74,19 @@ def parse_receipt(raw):
                 payee_tail=tail(payee, 5), fee=fee)
 
 
+def merge_receipt_fields(first, second):
+    """Fill missing fields from independent parses; conflicting values stay unknown."""
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return {key: (first.get(key) or second.get(key))
+            if not (first.get(key) and second.get(key) and first[key] != second[key])
+            else None for key in first}
+
+
 def ocr_image(data):
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageOps, ImageFilter
     if not data or len(data) > MAX_BYTES:
         raise CreditError('圖片太大，請傳8MB以下的銀行原始截圖。')
     # Serialize expensive OCR on the existing 512Mi service; no background job.
@@ -93,12 +105,24 @@ def ocr_image(data):
                                         env=dict(os.environ, OMP_THREAD_LIMIT='1'),
                                         capture_output=True, text=True, timeout=18, check=True)
                 fields = parse_receipt(result.stdout)
-                if fields is None:
-                    # Some banks use a compact column layout missed by PSM 3.
-                    result = subprocess.run(['tesseract', path, 'stdout', '-l', 'chi_tra+eng', '--psm', '6'],
-                                            env=dict(os.environ, OMP_THREAD_LIMIT='1'),
-                                            capture_output=True, text=True, timeout=8, check=True)
-                    fields = parse_receipt(result.stdout)
+                if fields is None or any(fields.get(k) is None for k in ('amount','when','payer_tail','bank','payee_tail','fee')):
+                    # Compact two-column layouts benefit from grayscale contrast
+                    # and a different segmentation mode. Bound image size/work.
+                    gray = ImageOps.autocontrast(ImageOps.grayscale(image))
+                    if gray.width < 1200:
+                        scale = min(1200 / gray.width, 2400 / gray.height, 2.5)
+                        if scale > 1:
+                            gray = gray.resize((round(gray.width * scale), round(gray.height * scale)), Image.Resampling.LANCZOS)
+                    gray = gray.filter(ImageFilter.SHARPEN)
+                    gray.save(path)
+                    try:
+                        result = subprocess.run(['tesseract', path, 'stdout', '-l', 'chi_tra+eng', '--psm', '6'],
+                                                env=dict(os.environ, OMP_THREAD_LIMIT='1'),
+                                                capture_output=True, text=True, timeout=8, check=True)
+                    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                        return fields
+                    second = parse_receipt(result.stdout)
+                    fields = merge_receipt_fields(fields, second)
                 return fields
     except CreditError:
         raise
