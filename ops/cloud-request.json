@@ -1,6 +1,6 @@
 {
   "mode": "check",
-  "source_sha": "15e9e11336c27a7daa39b48a7ec7493a7b862fbd",
+  "source_sha": "b413f522aeb94cecb0486a64abcc1372206fb85d",
   "expected_revision": "",
-  "request_id": "verified-receipt-layout-deployed-47669320341"
+  "request_id": "ledger-only-20261207-predeploy-check"
 }
