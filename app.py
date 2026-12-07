@@ -335,14 +335,16 @@ def append_colored_stock_batch(ws, rows, value_input_option="RAW", daily=False,
                                insert_at=None, continue_batch=False):
     """只將新增 A:K 上色；入庫按批次換色，銷售按日期換色。"""
     if insert_at is None:
+        # Bound table detection to the actual data columns. Formula columns
+        # (for example the sales-time ARRAYFORMULA in L) are not append anchors.
         response = ws.append_rows(rows, value_input_option=value_input_option,
-                                  insert_data_option="INSERT_ROWS")
+                                  insert_data_option="INSERT_ROWS", table_range="A1:K")
     else:
         response = ws.insert_rows(rows, row=insert_at,
                                   value_input_option=value_input_option,
                                   inherit_from_before=insert_at > 2)
     updated_range = response.get("updates", {}).get("updatedRange", response.get("updatedRange", ""))
-    match = re.search(r"!\$?[A-Z]+\$?(\d+):\$?[A-Z]+\$?(\d+)$", updated_range)
+    match = re.search(r"!\$?A\$?(\d+):\$?[A-Z]+\$?(\d+)$", updated_range)
     if not match:
         raise ValueError("Cannot determine appended rows for batch coloring")
     start_row, end_row = map(int, match.groups())
