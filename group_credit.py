@@ -269,7 +269,7 @@ class GroupCredit:
                 sections=[]
                 for i,item in enumerate(prepared,1):
                     cur.execute('''SELECT id,serial FROM serials WHERE product_id=%s AND status='available'
-                        ORDER BY id FOR UPDATE SKIP LOCKED LIMIT %s''', (item['product']['id'],item['quantity']))
+                        ORDER BY issue_priority DESC, id FOR UPDATE SKIP LOCKED LIMIT %s''', (item['product']['id'],item['quantity']))
                     cards=cur.fetchall()
                     if len(cards)!=item['quantity']:
                         raise CreditError('庫存不足或正在處理其他訂單；整筆沒有出庫、沒有增加欠款。')

@@ -2826,7 +2826,7 @@ def sell_multiple_items(
                     FROM serials
                     WHERE product_id = %s
                       AND status = 'available'
-                    ORDER BY id
+                    ORDER BY issue_priority DESC, id
                     FOR UPDATE SKIP LOCKED
                     LIMIT %s
                     """,
@@ -3048,7 +3048,7 @@ def sell_serials(
                 FROM serials
                 WHERE product_id = %s
                   AND status = 'available'
-                ORDER BY id
+                ORDER BY issue_priority DESC, id
                 FOR UPDATE SKIP LOCKED
                 LIMIT %s
                 """,
