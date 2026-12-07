@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "b413f522aeb94cecb0486a64abcc1372206fb85d",
-  "expected_revision": "line-bot-calc-gh-47669320341-1",
-  "request_id": "ledger-only-20261207-approved-deploy"
+  "expected_revision": "",
+  "request_id": "ledger-only-20261207-postdeploy-check"
 }
