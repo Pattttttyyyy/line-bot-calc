@@ -48,6 +48,32 @@ class PostgreSQLTests(unittest.TestCase):
         fields=dict(amount='5000.00',when='2026/01/02 12:34:56',payer_tail='1234',bank='永豐商業銀行',payee_tail='00123',fee='15.00')
         fields.update(override)
         return Remittances(self.service).save(group,USER,event,True,data,fields)
+    def test_ledger_only_group_isolation_and_remittance(self):
+        from remittance import Remittances
+        group='group:C'+'e'*32
+        other='U'+'f'*32
+        with self.assertRaises(CreditError):
+            self.service.manage(group,other,'bad-bind','bind_ledger','老謝',admin=False)
+        self.service.manage(group,USER,'bind-ledger','bind_ledger','老謝',admin=True)
+        self.service.calculate(group,USER,'charge-ledger','-8608',True)
+        self.service.manage(group,USER,'rebind-ledger','bind_ledger','老謝',admin=True)
+        for action,value in [('limit','50000'),('enable',None),('approve',other)]:
+            with self.assertRaises(CreditError):
+                self.service.manage(group,USER,'bad-'+action,action,value,admin=True)
+        with self.assertRaises(CreditError):
+            self.service.buy(group,USER,'bad-sale',[dict(product_text='MY1000',quantity=1)],admin=True)
+        with self.assertRaises(CreditError):
+            self.service.calculate(group,other,'bad-charge','+100',False)
+        s=Remittances(self.service)
+        self.assertTrue(s.allowed(group,other,False))
+        fields=dict(amount='5000.00',when='2026/01/02 12:34:56',payer_tail='1234',bank='永豐商業銀行',payee_tail='00123',fee='15.00')
+        receipt=s.save(group,other,'receipt-ledger',False,b'FAKE_LEDGER',fields)
+        with self.assertRaises(CreditError):
+            s.review(group,other,'bad-credit',False,receipt['reference'],'5000')
+        self.assertEqual(s.review(group,USER,'credit-ledger',True,receipt['reference'],'5000')['debt'],3608)
+        self.assertEqual(sql('SELECT debt FROM group_credit_accounts WHERE group_id=%s',(GROUP,),True)[0][0],0)
+        self.assertEqual(sql("SELECT count(*) FROM transactions",fetch=True)[0][0],0)
+
     def test_remittance_pending_never_changes_balance_or_inventory(self):
         r=self.receipt()
         self.assertEqual(self.debt(),0);self.assertEqual(sql('SELECT count(*) FROM transactions',fetch=True)[0][0],0)
