@@ -344,6 +344,7 @@ class IntegrationTests(unittest.TestCase):
             'reply_messages', 'get_sales_sheet', 'get_sales_sheets',
             'mark_product_sale', 'sync_sales_sheet_to_supabase',
             'parse_supplier_stock_in', 'sell_multiple_items', 'sell_serials',
+            'append_colored_stock_batch',
         })
     def test_feature_defaults_off(self):
         code=(Path(__file__).parent/'app.py').read_text(encoding='utf-8')
