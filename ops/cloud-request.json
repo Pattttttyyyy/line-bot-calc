@@ -1,6 +1,6 @@
 {
   "mode": "check",
-  "source_sha": "aa4ffdf44ed4945aa650b0d51504d2413db20a87",
+  "source_sha": "a55c0ca7429cadc61eabdbba5ddfb4eec988bf6d",
   "expected_revision": "",
-  "request_id": "verified-priority-deployed-47771703057"
+  "request_id": "ocr-20261207-predeploy-check"
 }
