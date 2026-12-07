@@ -4,7 +4,7 @@ from time import perf_counter, time_ns
 from group_credit import CreditError, GroupCredit, TEST_CUSTOMER, PREPAID_CUSTOMER, balance_text
 
 COMMANDS = {
-    '/自助綁定':'bind', '/欠款上限':'limit', '/增加欠款':'charge',
+    '/自助綁定':'bind', '/啟用記帳':'bind_ledger', '/欠款上限':'limit', '/增加欠款':'charge',
     '/登記收款':'payment', '/減少欠款':'adjust_credit',
     '/開放自助':'enable', '/關閉自助':'disable',
     '/自助核准':'approve', '/自助停權':'revoke', '/自助帳況':'status',
@@ -182,6 +182,7 @@ def handle_group_credit(event, ns):
                             ('\n自助拿卡：開放' if result['enabled'] else '\n自助拿卡：關閉'))
             else:
                 labels={'bind':'綁定完成；新帳預設0，重新綁定不會歸零',
+                        'bind_ledger':'純記帳群啟用完成；不開放拿卡，新帳預設0，重新啟用不會歸零',
                         'limit':f'欠款上限已設為{value}元','charge':'已增加欠款',
                         'payment':'已登記收款並減少欠款','adjust_credit':'已減少欠款',
                         'enable':'自助拿卡已開放','disable':'自助拿卡已關閉',

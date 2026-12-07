@@ -17,7 +17,7 @@ import unicodedata
 from datetime import datetime
 from decimal import Decimal
 
-from group_credit import CreditError, GroupCredit, can_buy, group_context, money, validate_identity
+from group_credit import CreditError, GroupCredit, can_buy, group_context, money, validate_identity, ledger_only
 
 CUSTOMERS = ('軒', '小余')
 KINDS = ('remittance_pending', 'remittance_confirmed', 'remittance_void')
@@ -127,9 +127,10 @@ class Remittances:
 
     def _account(self, cur, group, user, admin):
         account = self.service._account(cur, group)
-        if account['customer'] not in CUSTOMERS:
+        if account['customer'] not in CUSTOMERS and not ledger_only(account['customer']):
             raise CreditError('匯款辨識僅開放軒及小余自助群。')
-        can_buy(cur, account, user, admin)
+        if not ledger_only(account['customer']):
+            can_buy(cur, account, user, admin)
         return account
 
     def allowed(self, group, user, admin):
@@ -140,9 +141,10 @@ class Remittances:
             with conn.cursor(cursor_factory=self.service.dict_cursor) as cur:
                 cur.execute('SELECT * FROM group_credit_accounts WHERE group_id=%s', (group,))
                 account = cur.fetchone()
-                if not account or account['customer'] not in CUSTOMERS:
+                if not account or (account['customer'] not in CUSTOMERS and not ledger_only(account['customer'])):
                     return False
-                can_buy(cur, account, user, admin)
+                if not ledger_only(account['customer']):
+                    can_buy(cur, account, user, admin)
                 return True
         finally:
             conn.close()
