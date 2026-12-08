@@ -334,7 +334,19 @@ def insert_product_stock_batch(ws, rows):
 def append_colored_stock_batch(ws, rows, value_input_option="RAW", daily=False,
                                insert_at=None, continue_batch=False):
     """只將新增 A:K 上色；入庫按批次換色，銷售按日期換色。"""
-    if insert_at is None:
+    if insert_at is None and daily:
+        # The values.append API can still select H:R beside an ARRAYFORMULA,
+        # even with table_range=A1:K. Choose a concrete empty A:K row instead.
+        existing = ws.get("A:K")
+        last_used = max((i for i, row in enumerate(existing, 1)
+                         if any(str(value).strip() for value in row)), default=1)
+        first = max(2, last_used + 1)
+        last = first + len(rows) - 1
+        if last > ws.row_count:
+            ws.add_rows(last - ws.row_count)
+        response = ws.update(range_name=f"A{first}:K{last}", values=rows,
+                             value_input_option=value_input_option)
+    elif insert_at is None:
         # Bound table detection to the actual data columns. Formula columns
         # (for example the sales-time ARRAYFORMULA in L) are not append anchors.
         response = ws.append_rows(rows, value_input_option=value_input_option,
