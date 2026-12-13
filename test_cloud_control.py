@@ -53,10 +53,10 @@ class ControlTests(unittest.TestCase):
             result=self.c.diagnose()
         self.assertEqual(result['log_access'],'available')
         self.assertIn('service_name="line-bot-calc"',g.call_args.args[2])
-        self.assertIn('timestamp>="2026-11-17T15:05:00Z"',g.call_args.args[2])
+        self.assertIn('timestamp>="2026-12-13T16:05:00Z"',g.call_args.args[2])
         self.assertIn('--limit=500',g.call_args.args)
         self.assertIn('--resource-names=projects/example-project/locations/global/buckets/_Default/views/line_bot_calc_latency',g.call_args.args)
-        self.assertIn('timestamp>="2026-11-17T13:20:00Z"',g.call_args.args[2])
+        self.assertIn('timestamp<"2026-12-13T16:15:00Z"',g.call_args.args[2])
     def test_diagnostics_view_location_cannot_inject_command_or_project(self):
         with patch.object(self.c,'service_state',return_value=state()),patch.dict(
                 'os.environ',{'GCP_LOG_VIEW_LOCATION':'global/other-project'}),patch.object(self.c,'g') as g:
@@ -88,6 +88,16 @@ class ControlTests(unittest.TestCase):
         self.assertNotIn('received_at',result[1])
         self.assertNotIn('FAKE_',json.dumps(result))
         self.assertNotIn('private.invalid',json.dumps(result))
+    def test_eplay_diagnostics_export_only_bounded_numeric_status(self):
+        stamp='2026-12-13T16:07:00.000Z'
+        entries=[dict(timestamp=stamp,textPayload='EPLAY_FETCH_HTTP status=503 hop=0 attempt=3'),
+            dict(timestamp=stamp,textPayload='EPLAY_FETCH_HTTP status=503 hop=0 attempt=3 PRIVATE_URL'),
+            dict(timestamp=stamp,textPayload='EPLAY_FETCH_HTTP status=503 hop=5 attempt=99'),
+            dict(timestamp=stamp,textPayload='EPLAY_FETCH_NETWORK kind=TimeoutError hop=1 attempt=2')]
+        result=self.c.safe_timings(entries)
+        self.assertEqual(len(result),2)
+        self.assertNotIn('PRIVATE',json.dumps(result))
+
     def test_startup_marker_is_numeric_only(self):
         stamp='2026-11-17T13:32:00.123Z'
         result=self.c.safe_timings([dict(timestamp=stamp,textPayload='BOT_APPLICATION_READY_MS 875'),

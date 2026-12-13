@@ -83,13 +83,10 @@ class Control:
         result=dict(active_revision=self.active(s),
                     container_concurrency=s['spec']['template']['spec'].get('containerConcurrency'),
                     request_timeout_seconds=s['spec']['template']['spec'].get('timeoutSeconds'),
-                    window_start='2026-11-17T15:05:00Z',window_end='2026-11-17T16:20:00Z')
+                    window_start='2026-12-13T16:05:00Z',window_end='2026-12-13T16:15:00Z')
         query=('resource.type="cloud_run_revision" AND resource.labels.service_name="line-bot-calc" '
                'AND resource.labels.location="asia-east1" '
-               'AND ((timestamp>="2026-11-17T15:05:00Z" AND timestamp<"2026-11-17T16:20:00Z") '
-               'OR (timestamp>="2026-11-17T13:20:00Z" AND timestamp<"2026-11-17T14:40:00Z"))')
-        result['additional_window_start']='2026-11-17T13:20:00Z'
-        result['additional_window_end']='2026-11-17T14:40:00Z'
+               'AND timestamp>="2026-12-13T16:05:00Z" AND timestamp<"2026-12-13T16:15:00Z"')
         location=os.getenv('GCP_LOG_VIEW_LOCATION') or 'global'
         if not re.fullmatch('[a-z][a-z0-9-]{0,62}',location):
             raise ControlError('Invalid log view location')
@@ -111,7 +108,9 @@ class Control:
                   r'GROUP_SALE_REPLY_MS line_api [0-9]+ total [0-9]+',
                   r'GROUP_SALE_EVENT_LAG_MS [0-9]+',
                   r'GROUP_SHEET_SYNC_MS [0-9]+ completed [0-9]+ failed (?:True|False)',
-                  r'GROUP_SHEET_SYNC_BUSY')
+                  r'GROUP_SHEET_SYNC_BUSY',
+                  r'EPLAY_FETCH_HTTP status=[1-5][0-9]{2} hop=[0-3] attempt=[1-3]',
+                  r'EPLAY_FETCH_NETWORK kind=(?:URLError|TimeoutError|OSError|ConnectionResetError|RemoteDisconnected|IncompleteRead) hop=[0-3] attempt=[1-3]')
         for entry in entries:
             previous=len(safe)
             timestamp=entry.get('timestamp','')
