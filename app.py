@@ -3196,6 +3196,9 @@ def sell_serials(
 
 def parse_supplier_stock_in(raw_lines, product_text=""):
     """辨識廠商文字；只由明確的 /入庫 指令呼叫，不處理圖片。"""
+    if any(re.search(r'https?://', line) for line in raw_lines):
+        from eplay_stock import parse_stock_in
+        return parse_stock_in(raw_lines, product_text, resolve_quick_product_alias)
     lines = [line.strip() for line in raw_lines[1:] if line.strip()]
     if not lines:
         return None

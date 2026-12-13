@@ -23,3 +23,4 @@
 !legacy_sale_delivery.py
 !sheet_sync_notice.py
 !remittance.py
+!eplay_stock.py
