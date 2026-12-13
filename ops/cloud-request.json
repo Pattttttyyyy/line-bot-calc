@@ -1,6 +1,6 @@
 {
-  "mode": "check",
-  "source_sha": "e971de78ca9f873e476bca8f2358376f7fff347b",
+  "mode": "diagnose",
+  "source_sha": "3ef9fee7115847b282fad315098650be0f62dcf4",
   "expected_revision": "line-bot-calc-gh-49131375610-1",
-  "request_id": "eplay-retry-deployed-20261214"
+  "request_id": "eplay-503-diagnose-20261214"
 }
