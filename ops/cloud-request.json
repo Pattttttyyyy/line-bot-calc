@@ -1,6 +1,6 @@
 {
-  "mode": "check",
-  "source_sha": "e295db674a1a1f0c1d0ec44d52be9dbda0b8c89f",
+  "mode": "deploy",
+  "source_sha": "87c47695e60e9e6ec389810a8a8e442d0b28e028",
   "expected_revision": "line-bot-calc-gh-49134473488-1",
-  "request_id": "eplay-connectivity-deployed-20261214"
+  "request_id": "eplay-canonical-host-approved-20261214"
 }
