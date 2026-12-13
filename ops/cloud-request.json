@@ -1,6 +1,6 @@
 {
-  "mode": "check",
-  "source_sha": "18fa2c440d9f19928a8db9fbc1b84559ce930e87",
+  "mode": "deploy",
+  "source_sha": "10bd4ade279e2cc5a4def39d085f2a442b1b1a77",
   "expected_revision": "line-bot-calc-gh-49125872727-1",
-  "request_id": "receipt-ocr-deployed-20261213"
+  "request_id": "eplay-mixed-stock-deploy-20261213"
 }
