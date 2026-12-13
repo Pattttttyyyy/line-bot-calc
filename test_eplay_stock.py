@@ -111,6 +111,46 @@ class EplayTests(unittest.TestCase):
             fetch_receipt(URL,10**12)
         self.assertEqual(opener.open.call_count,1)
 
+    def response(self):
+        response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
+        response.headers={'Content-Type':'text/html; charset=utf-8'}
+        response.read.return_value=receipt().encode()
+        return response
+
+    def test_transient_http_failure_retries_without_exposing_receipt_url(self):
+        opener=Mock();opener.open.side_effect=[HTTPError(URL,503,'temporary',{},io.BytesIO()),self.response()]
+        with patch('eplay_stock.build_opener',return_value=opener),patch('eplay_stock.time.sleep'),patch('builtins.print') as log:
+            self.assertEqual(parse_receipt(fetch_receipt(URL,10**12))['total'],2)
+        self.assertEqual(opener.open.call_count,2)
+        self.assertNotIn(URL,str(log.call_args_list))
+
+    def test_forbidden_and_missing_receipts_are_not_retried(self):
+        for status in (403,404,410):
+            opener=Mock();opener.open.side_effect=HTTPError(URL,status,'denied',{},io.BytesIO())
+            with patch('eplay_stock.build_opener',return_value=opener),patch('builtins.print'),self.assertRaisesRegex(ValueError,str(status)):
+                fetch_receipt(URL,10**12)
+            self.assertEqual(opener.open.call_count,1)
+
+    def test_network_retry_and_body_read_failure_stay_bounded(self):
+        opener=Mock();opener.open.side_effect=[TimeoutError(),self.response()]
+        with patch('eplay_stock.build_opener',return_value=opener),patch('builtins.print'):
+            self.assertEqual(parse_receipt(fetch_receipt(URL,10**12))['total'],2)
+        opener=Mock();opener.open.side_effect=TimeoutError()
+        with patch('eplay_stock.build_opener',return_value=opener),patch('builtins.print'),self.assertRaises(ValueError):
+            fetch_receipt(URL,10**12)
+        self.assertEqual(opener.open.call_count,3)
+        response=self.response();response.read.side_effect=TimeoutError()
+        opener=Mock();opener.open.side_effect=[response,self.response()]
+        with patch('eplay_stock.build_opener',return_value=opener),patch('builtins.print'):
+            self.assertEqual(parse_receipt(fetch_receipt(URL,10**12))['total'],2)
+
+    def test_link_failure_reports_index_and_never_reaches_import(self):
+        def fetch(url, deadline):
+            if 'Bbc1234' in url:raise ValueError('HTTP 503')
+            return receipt()
+        with patch('eplay_stock.fetch_receipt',side_effect=fetch),self.assertRaisesRegex(ValueError,'第 2 個連結'):
+            parse_stock_in(['入庫',URL,URL.replace('Abc1234','Bbc1234')],'',str)
+
     def test_adapter_uses_link_parser_before_legacy_serial_parser(self):
         tree=ast.parse(Path(__file__).with_name('app.py').read_text())
         fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='parse_supplier_stock_in')
