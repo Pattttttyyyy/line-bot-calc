@@ -2,7 +2,7 @@
 import re
 import time
 from html.parser import HTMLParser
-from urllib.parse import urlsplit, parse_qs, urljoin
+from urllib.parse import urlsplit, parse_qs, urljoin, urlunsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -21,7 +21,9 @@ def validate_url(url):
             raise ValueError()
     except (ValueError, KeyError):
         raise ValueError('僅接受完整的 e-PLAY 商品購買明細連結。') from None
-    return url
+    # Supplier virtual-host routing can distinguish mixed-case Host values or
+    # an explicit default port. Canonicalize before opening *every* hop.
+    return urlunsplit(('https', host, p.path, 'c='+q['c'][0], ''))
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -34,7 +36,7 @@ def fetch_receipt(url, deadline):
     from urllib.error import HTTPError, URLError
     opener = build_opener(_NoRedirect())
     for hop in range(4):
-        validate_url(url)
+        url = validate_url(url)
         redirect = None
         for attempt in range(3):
             remaining = deadline - time.monotonic()
