@@ -4698,6 +4698,14 @@ def handle_message(event):
                 reply(event, "⚠️ 未入庫：" + str(error))
                 return
 
+            if supplier and supplier.get("batches"):
+                from eplay_stock import import_batches
+                try:
+                    import_batches(event, globals(), supplier["batches"], stock_note)
+                except ValueError as error:
+                    reply(event, "⚠️ 未入庫：" + str(error))
+                return
+
             serial_values = parse_stock_in_serial_values(
                 raw_lines
             )

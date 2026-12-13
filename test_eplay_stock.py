@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
-from eplay_stock import parse_receipt, parse_stock_in, validate_url, fetch_receipt
+from eplay_stock import parse_receipt, parse_stock_in, validate_url, fetch_receipt, import_batches
 
 URL='https://e-Play.tw/Abc1234?c=20261212000057'
 FINAL='https://emms.free-card.com.tw/o/'+'A'*32+'?c=20261212000057'
@@ -52,6 +52,53 @@ class EplayTests(unittest.TestCase):
                 parse_stock_in(lines,product,resolve)
         with patch('eplay_stock.fetch_receipt',side_effect=[receipt(),receipt()]),self.assertRaises(ValueError):
             parse_stock_in(['入庫',URL,URL.replace('Abc1234','Bbc1234')],'',resolve)
+
+    def test_mixed_denominations_grouped_and_explicit_product_rejected(self):
+        small=receipt(1).replace('10000點','1000點').replace('FAKECD000001','OTHERD000001')
+        links=[URL,URL.replace('Abc1234','Bbc1234')]
+        with patch('eplay_stock.fetch_receipt',side_effect=[receipt(),small]):
+            result=parse_stock_in(['入庫']+links,'',str)
+        self.assertEqual([(b['product'],len(b['serials'])) for b in result['batches']], [('MY1000',1),('MY1萬',2)])
+        with patch('eplay_stock.fetch_receipt',side_effect=[receipt(),small]),self.assertRaises(ValueError):
+            parse_stock_in(['入庫 MY1萬']+links,'MY1萬',str)
+
+    def test_all_products_share_transaction_and_mirror_only_after_commit(self):
+        conn=Mock(); operations=[]
+        conn.commit.side_effect=lambda:operations.append('commit')
+        def stock(operator,context,product,serials,**kwargs):
+            self.assertIs(kwargs['transaction'],conn)
+            operations.append(product)
+            return dict(ok=True,product={'code':product},batch_no=product+'-FAKE',added=serials,duplicates=[],stock=len(serials))
+        def mirror(*args,**kwargs):
+            self.assertIn('commit',operations)
+            return True
+        ns=dict(get_db=lambda:conn,get_operator=lambda e:'admin',get_context_id=lambda e:'group',
+            stock_in_serials=Mock(side_effect=stock),append_product_stock_in=Mock(side_effect=mirror),reply=Mock())
+        batches=[dict(product='MY1000',serials=['FAKE']),dict(product='MY1萬',serials=['FAKE2'])]
+        import_batches(None,ns,batches,'EP')
+        self.assertEqual(operations,['MY1000','MY1萬','commit'])
+        conn.commit.assert_called_once();conn.rollback.assert_not_called();conn.close.assert_called_once()
+        self.assertEqual(ns['append_product_stock_in'].call_count,2)
+        self.assertIn('逐批',ns['reply'].call_args.args[1])
+
+    def test_later_product_failure_rolls_back_without_sheet_or_success_reply(self):
+        for failure in (dict(ok=False),RuntimeError('database unavailable')):
+            conn=Mock();stock=Mock(side_effect=[dict(ok=True),failure])
+            ns=dict(get_db=lambda:conn,get_operator=lambda e:'admin',get_context_id=lambda e:'group',
+                stock_in_serials=stock,append_product_stock_in=Mock(),reply=Mock())
+            with self.assertRaises((ValueError,RuntimeError)):
+                import_batches(None,ns,[dict(product='MY1000',serials=['FAKE']),dict(product='MY1萬',serials=['FAKE2'])],'')
+            conn.rollback.assert_called_once();conn.commit.assert_not_called();conn.close.assert_called_once()
+            ns['append_product_stock_in'].assert_not_called();ns['reply'].assert_not_called()
+
+    def test_sheet_failure_reports_committed_stock_without_retrying_insert(self):
+        conn=Mock();ns=dict(get_db=lambda:conn,get_operator=lambda e:'admin',get_context_id=lambda e:'group',
+            stock_in_serials=Mock(return_value=dict(ok=True,product={'code':'MY1000'},batch_no='FAKE',added=['FAKE'],duplicates=[],stock=1)),
+            append_product_stock_in=Mock(side_effect=RuntimeError()),reply=Mock())
+        import_batches(None,ns,[dict(product='MY1000',serials=['FAKE'])],'')
+        conn.commit.assert_called_once();conn.rollback.assert_not_called()
+        ns['stock_in_serials'].assert_called_once()
+        self.assertIn('資料庫已入庫',ns['reply'].call_args.args[1])
 
     def test_all_links_validated_before_network(self):
         with patch('eplay_stock.fetch_receipt') as fetch,self.assertRaises(ValueError):

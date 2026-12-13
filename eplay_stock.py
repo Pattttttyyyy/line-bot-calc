@@ -132,9 +132,46 @@ def parse_stock_in(raw_lines, product_text, resolve_alias):
     product = resolve_alias(head) if head else None
     deadline = time.monotonic() + 24
     batches = [parse_receipt(fetch_receipt(url, deadline)) for url in urls]
-    if len({b['product'] for b in batches}) != 1 or (product and product != batches[0]['product']):
-        raise ValueError('連結內的商品與指定商品不符，或多個連結商品不同；請分開入庫。')
+    if product and any(b['product'] != product for b in batches):
+        raise ValueError('連結內的商品與指定商品不符；混合面額請只寫 /入庫，不指定商品。')
     serials = [s for batch in batches for s in batch['serials']]
     if len({s.split()[0] for s in serials}) != len(serials):
         raise ValueError('多個 e-PLAY 明細包含重複卡號，未入庫。')
-    return dict(product=batches[0]['product'], serials=serials, total=len(serials), segment=None)
+    grouped = {}
+    for batch in batches:
+        grouped.setdefault(batch['product'], []).extend(batch['serials'])
+    groups = [dict(product=code, serials=values) for code, values in sorted(grouped.items())]
+    return dict(product=batches[0]['product'], serials=serials, total=len(serials), segment=None, batches=groups)
+
+
+def import_batches(event, ns, batches, note):
+    """Commit all products together, then mirror each committed batch to Sheets."""
+    conn = ns['get_db']()
+    results = []
+    try:
+        for batch in batches:
+            result = ns['stock_in_serials'](ns['get_operator'](event), ns['get_context_id'](event),
+                batch['product'], batch['serials'], note=note, transaction=conn)
+            if not result['ok']:
+                raise ValueError('找不到商品：' + batch['product'] + '；本次全部未入庫。')
+            results.append(result)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    lines = ['✅ e-PLAY 入庫完成']
+    for result in results:
+        code = result['product']['code']
+        lines += [f"{code}：新增 {len(result['added'])} 張／重複 {len(result['duplicates'])} 張",
+                  f"批次：{result['batch_no']}｜目前庫存：{result['stock']} 張"]
+        try:
+            synced = ns['append_product_stock_in'](code, result['added'], batch_no=result['batch_no'], note=note)
+        except Exception:
+            synced = False
+        if not synced:
+            lines.append(f'⚠️ {code} 商品分頁尚未同步完整；資料庫已入庫，勿重複操作。')
+    if note: lines.append('備註：' + note)
+    if len(results) > 1: lines.append('各面額分批記錄；如需撤回，請逐批操作。')
+    ns['reply'](event, '\n'.join(lines))
