@@ -30,29 +30,49 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def fetch_receipt(url, deadline):
-    from urllib.error import HTTPError
+    from http.client import HTTPException
+    from urllib.error import HTTPError, URLError
     opener = build_opener(_NoRedirect())
-    for _ in range(4):
+    for hop in range(4):
         validate_url(url)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ValueError('讀取 e-PLAY 逾時，請稍後重試；本次未入庫。')
-        try:
-            response = opener.open(Request(url, headers={'User-Agent': 'StockReceiptReader/1.0'}), timeout=min(8, remaining))
-        except HTTPError as error:
-            if error.code in (301, 302, 303, 307, 308):
+        redirect = None
+        for attempt in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError('讀取 e-PLAY 逾時，請稍後重試；本次未入庫。')
+            try:
+                with opener.open(Request(url, headers={'User-Agent': 'StockReceiptReader/1.0'}), timeout=min(8, remaining)) as response:
+                    if 'text/html' not in response.headers.get('Content-Type', '').lower():
+                        raise ValueError('e-PLAY 回傳內容不是商品明細網頁。')
+                    data = response.read(MAX_BYTES + 1)
+                break
+            except HTTPError as error:
+                status = error.code
                 location = error.headers.get('Location', '')
                 error.close()
-                url = urljoin(url, location)
-                continue
-            error.close()
-            raise ValueError('無法讀取 e-PLAY 明細，請確認連結仍有效。') from None
-        except Exception:
-            raise ValueError('讀取 e-PLAY 失敗，請稍後重試；本次未入庫。') from None
-        with response:
-            if 'text/html' not in response.headers.get('Content-Type', '').lower():
-                raise ValueError('e-PLAY 回傳內容不是商品明細網頁。')
-            data = response.read(MAX_BYTES + 1)
+                if status in (301, 302, 303, 307, 308):
+                    if not location:
+                        raise ValueError('e-PLAY 轉址缺少目的網址；本次未入庫。') from None
+                    redirect = urljoin(url, location)
+                    break
+                # No URL, receipt identifier, response body or card data in logs.
+                print(f'EPLAY_FETCH_HTTP status={status} hop={hop} attempt={attempt+1}', flush=True)
+                if status in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(min(.4 * (attempt+1), max(0, deadline-time.monotonic())))
+                    continue
+                if status in (401, 403):
+                    raise ValueError(f'e-PLAY 網站拒絕機器人讀取（HTTP {status}）；本次未入庫，請先改貼卡號密碼。') from None
+                if status in (404, 410):
+                    raise ValueError(f'e-PLAY 明細不存在或已失效（HTTP {status}）；本次未入庫。') from None
+                raise ValueError(f'e-PLAY 網站暫時無法讀取（HTTP {status}）；本次未入庫，請稍後重試。') from None
+            except (URLError, TimeoutError, OSError, HTTPException) as error:
+                print(f'EPLAY_FETCH_NETWORK kind={type(error).__name__} hop={hop} attempt={attempt+1}', flush=True)
+                if attempt < 2:
+                    continue
+                raise ValueError('e-PLAY 連線逾時或中斷；本次未入庫，請稍後重試。') from None
+        if redirect is not None:
+            url = redirect
+            continue
         if len(data) > MAX_BYTES:
             raise ValueError('e-PLAY 明細過大，請改貼卡號密碼。')
         try:
@@ -131,7 +151,17 @@ def parse_stock_in(raw_lines, product_text, resolve_alias):
         raise ValueError('請將 e-PLAY 連結放在 /入庫 的下一行。')
     product = resolve_alias(head) if head else None
     deadline = time.monotonic() + 24
-    batches = [parse_receipt(fetch_receipt(url, deadline)) for url in urls]
+    # Fetch only within this request. All downloads finish before any database
+    # mutation; the shared deadline bounds retries across the three receipts.
+    from concurrent.futures import ThreadPoolExecutor
+    def read_one(index_url):
+        index, url = index_url
+        try:
+            return parse_receipt(fetch_receipt(url, deadline))
+        except ValueError as error:
+            raise ValueError(f'第 {index} 個連結：{error}') from None
+    with ThreadPoolExecutor(max_workers=min(3, len(urls))) as pool:
+        batches = list(pool.map(read_one, enumerate(urls, 1)))
     if product and any(b['product'] != product for b in batches):
         raise ValueError('連結內的商品與指定商品不符；混合面額請只寫 /入庫，不指定商品。')
     serials = [s for batch in batches for s in batch['serials']]
