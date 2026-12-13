@@ -13,8 +13,8 @@ class ConnectivityTests(unittest.TestCase):
     def test_only_fixed_roots_are_read_and_result_cached(self):
         with patch('eplay_connectivity._read',side_effect=lambda pair:dict(host=pair[0].split('/')[2],client=pair[1],status=503)) as read:
             first=probe.report();second=probe.report()
-        self.assertIs(first,second);self.assertEqual(read.call_count,4)
-        self.assertEqual({call.args[0][0] for call in read.call_args_list},set(probe.ROOTS))
+        self.assertIs(first,second);self.assertEqual(read.call_count,7)
+        self.assertEqual({call.args[0][0] for call in read.call_args_list},set(probe.ROOTS+probe.HOST_CONTROLS))
         self.assertTrue(all('/?' not in root for root in probe.ROOTS))
 
     def test_response_body_and_arbitrary_headers_never_exported(self):

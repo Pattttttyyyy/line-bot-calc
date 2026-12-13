@@ -25,6 +25,16 @@ class EplayTests(unittest.TestCase):
         self.assertEqual(result['serials'],['FAKECD000001 FAKEPW000001','FAKECD000002 FAKEPW000002'])
         self.assertEqual(result['total'],2)
 
+    def test_canonical_host_is_used_on_initial_and_redirected_requests(self):
+        self.assertEqual(validate_url(URL.replace('tw/','tw:443/')),URL.replace('e-Play.tw','e-play.tw'))
+        opener=Mock();opener.open.side_effect=[HTTPError(URL,302,'redirect',
+            {'Location':FINAL.replace('emms.free-card.com.tw','EMMS.Free-Card.com.tw:443')},io.BytesIO()),self.response()]
+        with patch('eplay_stock.build_opener',return_value=opener):
+            self.assertEqual(parse_receipt(fetch_receipt(URL,10**12))['total'],2)
+        requests=[call.args[0] for call in opener.open.call_args_list]
+        self.assertEqual([request.host for request in requests],['e-play.tw','emms.free-card.com.tw'])
+        self.assertEqual(requests[1].full_url,FINAL)
+
     def test_incomplete_duplicate_mixed_and_inconsistent_receipts_rejected(self):
         for html in (receipt().replace('密碼 2','其他'),receipt().replace('FAKECD000002','FAKECD000001'),
                      receipt().replace('19000','9500'),receipt().replace('10000點','2000點'),
@@ -33,7 +43,7 @@ class EplayTests(unittest.TestCase):
             with self.subTest(html=html[-50:]), self.assertRaises(ValueError): parse_receipt(html)
 
     def test_exact_host_path_scheme_query_allowlist(self):
-        self.assertEqual(validate_url(URL),URL);self.assertEqual(validate_url(FINAL),FINAL)
+        self.assertEqual(validate_url(URL),URL.replace('e-Play.tw','e-play.tw'));self.assertEqual(validate_url(FINAL),FINAL)
         for url in ('http://e-play.tw/Abc1234?c=20261212000057',
                     URL.replace('e-Play.tw','e-play.tw.attacker.example'),
                     URL.replace('e-Play.tw','127.0.0.1'),URL.replace('https://','https://x@'),

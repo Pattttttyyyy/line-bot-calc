@@ -13,6 +13,8 @@ _LOCK = threading.Lock()
 _CACHE = None
 _EXPIRES = 0
 ROOTS = ('https://e-play.tw/', 'https://emms.free-card.com.tw/')
+# Public-root controls diagnose virtual-host differences without receipt data.
+HOST_CONTROLS = ('https://e-Play.tw/', 'https://e-play.tw:443/', 'https://emms.free-card.com.tw:443/')
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -64,7 +66,7 @@ def report():
         if _CACHE is not None and time.monotonic() < _EXPIRES:
             return _CACHE
         with ThreadPoolExecutor(max_workers=4) as pool:
-            results=list(pool.map(_read,[(root,client) for root in ROOTS for client in ('urllib','requests')]))
+            results=list(pool.map(_read,[(root,client) for root in ROOTS for client in ('urllib','requests')]+[(root,'urllib') for root in HOST_CONTROLS]))
         _CACHE={'state':'complete','results':results,
                 'proxy_configured':any(key in os.environ for key in ('HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','https_proxy','http_proxy','all_proxy'))}
         _EXPIRES=time.monotonic()+3600
