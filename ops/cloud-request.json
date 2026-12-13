@@ -1,6 +1,6 @@
 {
-  "mode": "deploy",
+  "mode": "check",
   "source_sha": "18fa2c440d9f19928a8db9fbc1b84559ce930e87",
-  "expected_revision": "line-bot-calc-gh-47998967755-1",
-  "request_id": "receipt-ocr-deploy-20261213"
+  "expected_revision": "line-bot-calc-gh-49125872727-1",
+  "request_id": "receipt-ocr-deployed-20261213"
 }
