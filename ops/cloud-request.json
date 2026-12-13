@@ -1,6 +1,6 @@
 {
   "mode": "check",
-  "source_sha": "8e575fc3a2b7a2ea2da67a0d608246b97a649adf",
+  "source_sha": "18fa2c440d9f19928a8db9fbc1b84559ce930e87",
   "expected_revision": "line-bot-calc-gh-47998967755-1",
-  "request_id": "explicit-sales-range-deployed-20261208"
+  "request_id": "receipt-ocr-check-20261213"
 }
