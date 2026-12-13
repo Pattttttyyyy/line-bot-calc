@@ -39,6 +39,58 @@ class ReceiptParsingTests(unittest.TestCase):
         self.assertEqual(parse_receipt(raw),dict(amount='905.00',when='2026/12/07 17:06:29',
                                                 payer_tail='8428',bank='高雄銀行',payee_tail='37871',fee='10.00'))
 
+    def test_single_transfer_amount_and_date_only(self):
+        raw = """臺幣單筆轉帳
+執行成功，交易成功。
+付款日期：2026/12/13
+付款帳號：000000002761
+收款銀行：高雄銀行0160000
+收款帳號：000000037871
+金額：18,700
+手續費：15.00
+金資序號：6636351"""
+        self.assertEqual(parse_receipt(raw), dict(amount='18700.00',when='2026/12/13',
+            payer_tail='2761',bank='高雄銀行',payee_tail='37871',fee='15.00'))
+        self.assertIsNone(parse_receipt(raw.replace('2026/12/13','2026/02/30'))['when'])
+        self.assertIsNone(parse_receipt(raw+'\n付款日期：2026/12/14')['when'])
+        self.assertIsNone(parse_receipt(raw+'\n金額：20,000')['amount'])
+
+    def test_unlabelled_header_amount_requires_bank_account_layout(self):
+        raw = """轉帳完成
+36,200
+高雄銀行
+016-0000000037871
+收款對象 測試商店
+我的帳號 活期存款
+822-****0081
+可用餘額 ******
+手續費 0
+交易日期 2026/12/13 22:56:11"""
+        self.assertEqual(parse_receipt(raw),dict(amount='36200.00',when='2026/12/13 22:56:11',
+            payer_tail='0081',bank='高雄銀行',payee_tail='37871',fee='0.00'))
+        self.assertIsNone(parse_receipt(raw.replace('高雄銀行\n016-0000000037871','可用餘額'))['amount'])
+
+    def test_blurred_header_keeps_only_structurally_readable_fields(self):
+        raw='36,200\nRaw\n016-0000000037871\nUnreadable labels'
+        self.assertEqual(parse_receipt(raw),dict(amount='36200.00',when=None,
+            payer_tail=None,bank='高雄銀行',payee_tail='37871',fee=None))
+        for suffix in ('\n交易失敗','\n預約轉帳','\n匯款辨識｜待核對'):
+            self.assertIsNone(parse_receipt(raw+suffix))
+        self.assertIsNone(parse_receipt(raw.replace('016-','999-')))
+        self.assertIsNone(parse_receipt(raw+'\n40,000\nRaw\n016-0000000037871'))
+        image=io.BytesIO();Image.new('RGB',(300,500),'white').save(image,format='PNG')
+        with patch('remittance.subprocess.run',side_effect=[SimpleNamespace(stdout=''),
+                SimpleNamespace(stdout=''),SimpleNamespace(stdout=raw)]) as run:
+            self.assertEqual(ocr_image(image.getvalue())['amount'],'36200.00')
+            self.assertEqual(run.call_args.args[0][4],'chi_tra')
+        with patch('remittance.subprocess.run',side_effect=[SimpleNamespace(stdout=raw),
+                subprocess.TimeoutExpired('tesseract',8)]):
+            self.assertEqual(ocr_image(image.getvalue())['amount'],'36200.00')
+
+    def test_unrelated_amount_labels_are_not_transfer_amounts(self):
+        for label in ('手續費金額','可用餘額','帳戶金額'):
+            self.assertIsNone(parse_receipt('轉帳成功\n'+label+'：5000')['amount'])
+
     def test_incomplete_parse_retries_and_preserves_conflicts(self):
         image=io.BytesIO();Image.new('RGB',(300,500),'white').save(image,format='PNG')
         first='轉帳成功\\n交易日期 2026/01/02 12:34:56'
@@ -88,7 +140,7 @@ class ReceiptParsingTests(unittest.TestCase):
         self.assertEqual(r['when'],'2026/01/02 12:34:56');self.assertEqual(r['amount'],'5000.00')
     def test_unknown_or_multiple_amounts_never_guessed(self):
         self.assertIsNone(parse_receipt(RAW+'轉帳金額 $200')['amount'])
-        self.assertIsNone(parse_receipt(RAW.replace('轉帳金額','金額'))['amount'])
+        self.assertEqual(parse_receipt(RAW.replace('轉帳金額','金額'))['amount'],'5000.00')
     def test_invalid_date_stays_unknown(self):
         self.assertIsNone(parse_receipt(RAW.replace('01/02','02/30'))['when'])
     def test_no_bank_details_is_not_zero(self):
