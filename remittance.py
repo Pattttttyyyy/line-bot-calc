@@ -13,6 +13,7 @@ import secrets
 import subprocess
 import tempfile
 import threading
+import time
 import unicodedata
 from datetime import datetime
 from decimal import Decimal
@@ -30,12 +31,28 @@ COMMANDS = ('/匯款查詢', '/匯款入帳', '/匯款作廢')
 def parse_receipt(raw):
     t = unicodedata.normalize('NFKC', raw)
     t = re.sub(r'[ \t\u3000]+', '', t)
-    if '匯款辨識' in t or not re.search(r'轉帳|匯款|轉出|轉入|付款金額|收款資訊', t):
-        return None  # Do not interpret screenshots of the bot or ordinary photos.
-    if not re.search(r'成功|完成|交易明細|交易結果', t):
-        return None
     number = r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?'
-    amounts = re.findall(r'(?:轉帳金額|匯款金額|交易金額|轉出金額|付款金額)[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')(?![0-9.,])', t, re.I)
+    # This bank layout has no 金額 label: amount, bank name, 016-account.
+    # Low-resolution Chinese labels can be unreadable while digits survive.
+    # Accept only a comma-grouped amount plus this exact receiving-account
+    # structure as a *pending* receipt; no settlement or missing fields inferred.
+    header_candidates = re.findall(r'(?m)^([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?)\n(?:[^\n\d]{1,24}\n){1,2}(016)[-－]([0-9]{8,20})(?=\n|$)', t)
+    header_digits = header_candidates[0] if len(set(header_candidates)) == 1 else None
+    if '匯款辨識' in t or re.search(r'轉帳失敗|交易失敗|交易取消|預約轉帳|尚未完成', t):
+        return None
+    if not header_digits and not re.search(r'轉帳|匯款|轉出|轉入|付款金額|收款資訊', t):
+        return None  # Do not interpret screenshots of the bot or ordinary photos.
+    if not header_digits and not re.search(r'成功|完成|交易明細|交易結果', t):
+        return None
+    # Standalone 金額 is used by single-transfer receipts. Anchor it to a
+    # line/colon so 手續費金額 and 可用餘額 cannot become the transfer amount.
+    amounts = re.findall(r'(?:轉帳金額|匯款金額|交易金額|轉出金額|付款金額|(?m:^金額)[:：]|(?m:^金額)(?=\n))[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')(?![0-9.,])', t, re.I)
+    # Some bank apps put a large, unlabelled amount immediately above the
+    # receiving bank/account. Require this exact structure, never first-number.
+    if not amounts:
+        amounts = re.findall(r'(?m)^(' + number + r')\n(?:[^\n\d]{1,20}銀行)\n\d{3}[-－]\d{8,20}(?=\n|$)', t)
+    if header_digits:
+        amounts.append(header_digits[0])
     amount = None
     if len(set(amounts)) == 1:
         try:
@@ -44,6 +61,7 @@ def parse_receipt(raw):
             pass
     when = None
     dates = re.findall(r'(?<!\d)(\d{3,4})[/年.-](\d{1,2})[/月.-](\d{1,2})日?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?', t)
+    # Repeated dates (e.g. notification and detail) are fine only if equal.
     if len(set(dates)) == 1:
         try:
             y, mo, day, h, mi, sec = dates[0]
@@ -51,17 +69,35 @@ def parse_receipt(raw):
             when = datetime(year, int(mo), int(day), int(h), int(mi), int(sec or 0)).strftime('%Y/%m/%d %H:%M:%S')
         except ValueError:
             pass
+    elif not dates:
+        date_only = re.findall(r'(?:付款日期|交易日期|轉帳日期)[:：]?(\d{3,4})[/年.-](\d{1,2})[/月.-](\d{1,2})日?(?!\d)', t)
+        if len(set(date_only)) == 1:
+            try:
+                y, mo, day = date_only[0]
+                year = int(y) + (1911 if len(y) == 3 else 0)
+                when = datetime(year, int(mo), int(day)).strftime('%Y/%m/%d')
+            except ValueError:
+                pass
     def section(label, stop):
         m = re.search(label + r'[:：]?\s*(.*?)(?=' + stop + r'|$)', t, re.S)
         return m[1] if m else ''
-    payer = section(r'(?:轉出帳[號号]|付款帳[號号]|扣款帳[號号])', r'餘額|轉入銀行|收款銀行|轉入帳[號号]|收款帳[號号]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額')
-    payee = section(r'(?:收款資訊|轉入帳[號号]|收款帳[號号])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|別名')
+    payer = section(r'(?:轉出帳[號号]|付款帳[號号]|扣款帳[號号]|我的帳[號号])', r'餘額|轉入銀行|收款銀行|轉入帳[號号]|收款帳[號号]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額|可用')
+    payee = section(r'(?:收款資訊|轉入帳[號号]|收款帳[號号])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|金額|別名|我的帳[號号]')
     bank_section = section(r'(?:轉入銀行|收款銀行)(?:代碼)?', r'轉入帳[號号]|收款帳[號号]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
     def tail(block, n):
         groups = re.findall(r'[0-9*＊•●xX-]{' + str(n) + r',}', block)
         candidates = [re.sub(r'\D', '', v)[-n:] for v in groups if re.search(r'\d{' + str(n) + r'}$', v)]
         return candidates[0] if len(set(candidates)) == 1 else None
     banks = re.findall(r'(?:臺灣|台灣|永豐|中國信託|台新|國泰世華|玉山|凱基|三信|第一|合作金庫|華南|彰化|兆豐|台北富邦|臺北富邦|新光|聯邦|遠東|元大|上海|土地|台中|高雄|王道|星展|渣打|滙豐|匯豐)(?:商業)?銀行|中華郵政|郵局|LINEBank', bank_section or payee)
+    header = re.search(r'(?m)^' + number + r'\n([^\n\d]{1,20}銀行)\n(\d{3})[-－](\d{8,20})(?=\n|$)', t)
+    if header and not payee:
+        payee = header[3]
+        if not banks:
+            banks = [header[1]]
+    if header_digits and not payee:
+        payee = header_digits[2]
+        if not banks:
+            banks = ['高雄銀行']
     fee_match = re.search(r'手續費[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')', t)
     fee = None
     if fee_match:
@@ -93,11 +129,17 @@ def ocr_image(data):
     if not OCR_LOCK.acquire(blocking=False):
         raise CreditError('正在辨識另一張圖片，請稍後重傳；本次未加帳。')
     try:
+        deadline = time.monotonic() + 28
         with Image.open(io.BytesIO(data)) as source:
             if source.width * source.height > 12_000_000:
                 raise CreditError('圖片尺寸太大，請傳銀行原始截圖。')
             image = ImageOps.exif_transpose(source).convert('RGB')
             image.thumbnail((1800, 2400))
+            # Small LINE originals need scaling before Chinese segmentation,
+            # not only after an initial failed pass. Keep memory bounded.
+            scale = min(1200 / image.width, 2400 / image.height, 3)
+            if scale > 1:
+                image = image.resize((round(image.width * scale), round(image.height * scale)), Image.Resampling.LANCZOS)
             with tempfile.TemporaryDirectory(prefix='remittance-') as tmp:
                 path = os.path.join(tmp, 'receipt.png')
                 image.save(path)
@@ -122,7 +164,20 @@ def ocr_image(data):
                     except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
                         return fields
                     second = parse_receipt(result.stdout)
+                    conflicts = {k for k in (fields or {}) if fields.get(k) and
+                                 (second or {}).get(k) and fields[k] != second[k]}
                     fields = merge_receipt_fields(fields, second)
+                    # Chinese-only recognition helps labels that the mixed
+                    # model treats as Latin text. Never overwrite disagreement.
+                    remaining = deadline - time.monotonic()
+                    if (fields is None or fields.get('amount') is None) and not conflicts and remaining >= 1:
+                        try:
+                            result = subprocess.run(['tesseract', path, 'stdout', '-l', 'chi_tra', '--psm', '6'],
+                                                    env=dict(os.environ, OMP_THREAD_LIMIT='1'),
+                                                    capture_output=True, text=True, timeout=min(6, remaining), check=True)
+                            fields = merge_receipt_fields(fields, parse_receipt(result.stdout))
+                        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                            pass
                 return fields
     except CreditError:
         raise
@@ -194,7 +249,8 @@ class Remittances:
         fingerprint = None
         # Timestamp, amount and both account tails must all match for the
         # semantic duplicate rule; missing fields never become wildcard matches.
-        if all(clean.get(k) for k in ('amount','when','payer_tail','payee_tail')):
+        if (all(clean.get(k) for k in ('amount','when','payer_tail','payee_tail'))
+                and re.fullmatch(r'\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}', clean['when'])):
             fingerprint = hashlib.sha256(json.dumps([clean[k] for k in ('amount','when','payer_tail','payee_tail')]).encode()).hexdigest()
         clean.update(image_hash=digest, fingerprint=fingerprint)
         conn = self.service.get_db()
