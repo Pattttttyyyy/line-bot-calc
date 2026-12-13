@@ -8,6 +8,7 @@ SUITES=['test_sheet_sync_notice','test_legacy_sale_delivery','test_group_credit'
 if __name__=='__main__':
     SUITES.append('test_remittance')
     SUITES.append('test_eplay_stock')
+    SUITES.append('test_eplay_connectivity')
     SUITES.append('test_sales_append_anchor')
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(SUITES))
     raise SystemExit(not result.wasSuccessful())

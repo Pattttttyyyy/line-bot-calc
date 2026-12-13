@@ -4240,6 +4240,14 @@ def get_order(order_no):
 # 網站健康檢查
 # ==================================================
 
+@app.route("/_diagnostics/eplay-connectivity", methods=["GET"])
+def eplay_connectivity_report():
+    if request.query_string:
+        return {"error": "parameters_not_allowed"}, 400
+    from eplay_connectivity import report
+    return report(), 200
+
+
 @app.route("/", methods=["GET"])
 def home():
     return "LINE Bot is running!", 200

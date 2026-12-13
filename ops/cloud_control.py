@@ -263,7 +263,7 @@ class Control:
             run(['gcloud','run','services','update-traffic',self.service,'--project='+self.project,
                  '--region='+self.region,'--to-revisions='+expected+'=100','--quiet'])
             raise ControlError('Verification failed; previous traffic restored') from None
-        return dict(active_revision=revision,image=image,source_sha=sha,health=200,previous_revision=expected)
+        return dict(active_revision=revision,image=image,source_sha=sha,health=200,previous_revision=expected,service_url=after['status']['url'])
 
 def main():
     c=Control(os.environ['GCP_PROJECT'],os.environ.get('GCP_REGION','asia-east1'),
