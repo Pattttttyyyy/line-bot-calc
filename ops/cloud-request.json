@@ -1,6 +1,6 @@
 {
-  "mode": "check",
-  "source_sha": "87c47695e60e9e6ec389810a8a8e442d0b28e028",
+  "mode": "deploy",
+  "source_sha": "e5ad32e1ec1f650b50b7c455f86e1a83c55f9956",
   "expected_revision": "line-bot-calc-gh-49135317369-1",
-  "request_id": "eplay-canonical-host-deployed-20261214"
+  "request_id": "mycard-3290-approved-20261217"
 }
