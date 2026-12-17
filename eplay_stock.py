@@ -14,7 +14,7 @@ def validate_url(url):
         valid = (p.scheme == 'https' and p.port in (None, 443) and
                  not p.username and not p.password and not p.fragment)
         host = (p.hostname or '').lower()
-        path_ok = ((host == 'e-play.tw' and re.fullmatch(r'/[A-Za-z0-9]{7}', p.path)) or
+        path_ok = ((host == 'e-play.tw' and re.fullmatch(r'/[A-Za-z0-9_-]{7}', p.path)) or
                    (host == 'emms.free-card.com.tw' and re.fullmatch(r'/o/[A-Fa-f0-9]{32}', p.path)))
         q = parse_qs(p.query, strict_parsing=True)
         if not valid or not path_ok or set(q) != {'c'} or len(q['c']) != 1 or not re.fullmatch(r'\d{14}', q['c'][0]):
@@ -110,8 +110,8 @@ def parse_receipt(html):
         if len(row) != 2: continue
         label, value = row
         if label == '商品名稱':
-            m = re.fullmatch(r'MyCard\s*(1000|3000|5000|10000)點(?:\([^\n]*\))?', value, re.I)
-            if not m: raise ValueError('目前連結入庫僅支援 MyCard 1000／3000／5000／10000 點。')
+            m = re.fullmatch(r'MyCard\s*(1000|3000|3290|5000|10000)點(?:\([^\n]*\))?', value, re.I)
+            if not m: raise ValueError('目前連結入庫僅支援 MyCard 1000／3000／3290／5000／10000 點。')
             products.append('MY1萬' if m[1] == '10000' else 'MY' + m[1])
         if label in ('商品單價', '交易總金額'):
             if not re.fullmatch(r'\d{1,3}(?:,\d{3})*(?:\.0{1,2})?|\d+(?:\.0{1,2})?', value):

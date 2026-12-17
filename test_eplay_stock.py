@@ -51,6 +51,17 @@ class EplayTests(unittest.TestCase):
                     FINAL.replace('/o/','/admin/')):
             with self.subTest(url=url),self.assertRaises(ValueError):validate_url(url)
 
+    def test_3290_and_supplier_url_safe_symbols(self):
+        self.assertEqual(parse_receipt(receipt().replace('10000點', '3290點'))['product'], 'MY3290')
+        for code in ('_ab-c12', '9-ei3b1'):
+            self.assertEqual(validate_url('https://e-Play.tw/'+code+'?c=20261217000001'),
+                             'https://e-play.tw/'+code+'?c=20261217000001')
+        for code in ('../abcd', 'abc%2fd', 'abc.def', 'abcdef', 'abcdefgh'):
+            with self.assertRaises(ValueError):
+                validate_url('https://e-play.tw/'+code+'?c=20261217000001')
+        with self.assertRaises(ValueError):
+            parse_receipt(receipt().replace('10000點', '3291點'))
+
     def test_explicit_command_title_and_product_checks(self):
         resolve=lambda p: {'mycard10000':'MY1萬','MY1萬':'MY1萬','MY1000':'MY1000'}.get(p,p)
         for lines,product in ((['入庫','[e-PLAY]您的商品購買明細',URL],''),(['入庫 MY1萬',URL],'MY1萬'),(['入庫 '+URL],URL)):

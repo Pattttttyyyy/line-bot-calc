@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_HALF_UP
 
 TAIPEI = ZoneInfo('Asia/Taipei')
-REPORT_PRODUCTS = ['MY1萬', 'MY5000', 'MY3000', 'MY1000', '大卡', '小卡',
+REPORT_PRODUCTS = ['MY1萬', 'MY5000', 'MY3000', 'MY3290', 'MY1000', '大卡', '小卡',
                    '貝1000', '貝1490', '貝2990', '貝500']
 STOCK_UNIT_VALUES = {
     **{code: Decimal(face) * Decimal('0.898') for code, face in
