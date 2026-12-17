@@ -2,7 +2,7 @@ import ast,re,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock,patch
-from bot_ui import parse_intake,handle_ui_text,handle_ui_postback
+from bot_ui import parse_intake,handle_ui_text,handle_ui_postback,UIStore,inventory_reply,LABELS,MY_FACES
 from group_credit import CreditError
 
 def parser_namespace(path=None):
@@ -27,6 +27,23 @@ class IntakeTests(unittest.TestCase):
     def test_raw_my_case_and_whitespace(self):
         p=parse_intake('mc1234567890\n aBcDeF123456\n\nMC1234567891\nABCDEF123456\n','MY1000',self.ns)
         self.assertEqual(p['serials'],['mc1234567890 aBcDeF123456','MC1234567891 ABCDEF123456'])
+    def test_my3290_raw_pairs_and_no_self_service_price(self):
+        p=parse_intake('MUJMMG999998 FAKEPIN00001\nMUJMMG999999\nFAKEPIN00002','MY3290',self.ns)
+        self.assertEqual(p['serials'],['MUJMMG999998 FAKEPIN00001','MUJMMG999999 FAKEPIN00002'])
+        self.assertEqual(LABELS['MY3290'],'MYCARD3290')
+        self.assertNotIn('MY3290',MY_FACES)
+        with self.assertRaises(CreditError):
+            parse_intake('MUJMMG999998 SHORT','MY3290',self.ns)
+    def test_management_inventory_fetch_and_reply_include_my3290(self):
+        conn=MagicMock();cur=conn.cursor.return_value.__enter__.return_value
+        cur.fetchall.return_value=[{'code':'MY3290','stock':30}]
+        reply=MagicMock();store=UIStore({'get_db':lambda:conn,'RealDictCursor':object,
+                                       'find_product':MagicMock(),'create_order_no':MagicMock(),'split_text_chunks':MagicMock()})
+        with patch.object(store,'authorize',return_value=(True,None)):
+            inventory_reply(object(),{'reply':reply},store,'group','admin',True)
+        self.assertIn('MY3290',cur.execute.call_args.args[1][0])
+        self.assertIn('MYCARD3290：30張',reply.call_args.args[1])
+        conn.close.assert_called_once()
     def test_vendor_my_segment(self):
         p=parse_intake('MyCard 1000｜360 張\n第 1／3 段\n\nMC1234567890\nABCDEF123456','MY1000',self.ns)
         self.assertEqual(p['segment'],(1,3));self.assertEqual(len(p['serials']),1)

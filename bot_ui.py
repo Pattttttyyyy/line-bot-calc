@@ -4,7 +4,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from group_credit import GroupCredit,CreditError,group_context,validate_identity,quote,checked_debt,MY_FACES,customer_products
 
-PRODUCTS=(('MY1000','MYCARD1000'),('MY3000','MYCARD3000'),('MY5000','MYCARD5000'),('MY1萬','MYCARD10000'),
+PRODUCTS=(('MY1000','MYCARD1000'),('MY3000','MYCARD3000'),('MY3290','MYCARD3290'),('MY5000','MYCARD5000'),('MY1萬','MYCARD10000'),
  ('貝500','貝殼幣500'),('貝1000','貝殼幣1000'),('貝1490','貝殼幣1490'),('貝2990','貝殼幣2990'),('大卡','藍鑽大卡'),('小卡','藍鑽小卡'))
 LABELS=dict(PRODUCTS)
 ACTIVE=('product','quantity','data','confirm')
@@ -27,13 +27,14 @@ def parse_intake(text,code,ns):
         supplier=ns['parse_supplier_stock_in'](raw,code)
         if supplier:
             serials=supplier['serials']
-        elif code in MY_FACES:
+        elif code in MY_FACES or code=='MY3290':
             tokens=re.split(r'[\s,]+','\n'.join(lines).strip())
             if len(tokens)%2 or not tokens:raise CreditError('MY卡號與密碼未成對，尚未入庫。')
             serials=[];seen=set()
             for i in range(0,len(tokens),2):
                 card,pin=tokens[i:i+2]
-                if not re.fullmatch(r'MC[A-Z0-9]{10}',card,re.I) or not re.fullmatch(r'[A-Z0-9]{12}',pin,re.I):
+                card_pattern=r'M[A-Z]{5}\d{6}' if code=='MY3290' else r'MC[A-Z0-9]{10}'
+                if not re.fullmatch(card_pattern,card,re.I) or not re.fullmatch(r'[A-Z0-9]{12}',pin,re.I):
                     raise CreditError('MY卡號或密碼格式不正確，請貼完整資料。')
                 if card in seen:raise CreditError('本次有重複卡號，尚未入庫。')
                 seen.add(card);serials.append(card+' '+pin)
