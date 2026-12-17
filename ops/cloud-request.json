@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "e5ad32e1ec1f650b50b7c455f86e1a83c55f9956",
-  "expected_revision": "line-bot-calc-gh-49135317369-1",
-  "request_id": "mycard-3290-approved-20261217"
+  "source_sha": "cd5d75d382181f3e8afb7873f7386d6b3cf30960",
+  "expected_revision": "line-bot-calc-gh-50012895965-1",
+  "request_id": "mycard-3290-inventory-display-fix-20261217"
 }
