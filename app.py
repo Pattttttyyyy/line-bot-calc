@@ -228,6 +228,7 @@ PRODUCT_SHEET_NAMES = {
     "MY1萬": "MY1萬",
     "MY5000": "MY5000",
     "MY3000": "MY3000",
+    "MY3290": "MY3290",
     "大卡": "大卡",
     "小卡": "小卡",
 }
@@ -944,6 +945,10 @@ QUICK_PRODUCT_ALIASES = {
     "1千": "MY1000",
     "1490": "貝1490",
     "2990": "貝2990",
+    "3290": "MY3290",
+    "MY3290": "MY3290",
+    "MYCARD3290": "MY3290",
+    "M3290": "MY3290",
     "M3": "MY3000",
     "M5": "MY5000",
     "M1W": "MY1萬",
@@ -3233,7 +3238,7 @@ def parse_supplier_stock_in(raw_lines, product_text=""):
         return {"product": product, "serials": serials, "total": int(diamond[2]), "segment": None}
     if lines[0].startswith("藍鑽"):
         raise ValueError("請保留「藍鑽大卡｜10 張」或「藍鑽小卡｜10 張」格式的標題。")
-    header = re.fullmatch(r"My\s*Card\s*(1000|3000|5000|10000)\s*[|｜]\s*(\d+)\s*張", lines[0], re.I)
+    header = re.fullmatch(r"My\s*Card\s*(1000|3000|3290|5000|10000)\s*[|｜]\s*(\d+)\s*張", lines[0], re.I)
     if not header:
         if re.match(r"My\s*Card", lines[0], re.I) or not product_text:
             raise ValueError("請保留廠商的 MyCard 商品與張數標題。")
