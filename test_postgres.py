@@ -166,25 +166,36 @@ class PostgreSQLTests(unittest.TestCase):
             except CreditError:return False
         with ThreadPoolExecutor(max_workers=2) as pool:out=list(pool.map(confirm,[a,b]))
         self.assertEqual(sum(out),1);self.assertEqual(self.debt(),-5000)
-    def test_remittance_manual_payment_warns_before_distinct_override(self):
+    def test_remittance_unlinked_manual_same_amount_does_not_warn(self):
         from remittance import Remittances
         s=Remittances(self.service);r=self.receipt(when=None)
         self.service.calculate(GROUP,USER,'manual','+5000',True)
         # A receipt may be uploaded again hours after a manual +amount entry.
         sql("UPDATE group_credit_events SET created_at=now()-interval '2 hours' WHERE event_id='manual'")
-        with self.assertRaisesRegex(CreditError,'附近同金額'):
-            s.review(GROUP,USER,'confirm',True,r['reference'],'5000')
-        self.assertEqual(self.debt(),-5000)
-        s.review(GROUP,USER,'distinct',True,r['reference'],'5000',confirm_new=True)
+        s.review(GROUP,USER,'confirm',True,r['reference'],'5000')
         self.assertEqual(self.debt(),-10000)
     def test_remittance_equal_amount_different_times_are_not_exact_duplicates(self):
         from remittance import Remittances
         s=Remittances(self.service);a=self.receipt()
         b=self.receipt(event='later',data=b'LATER',when='2026/01/02 12:35:56')
         s.review(GROUP,USER,'first',True,a['reference'],'5000')
-        with self.assertRaisesRegex(CreditError,'附近同金額'):
+        with self.assertRaisesRegex(CreditError,'同金額且付款末四碼'):
             s.review(GROUP,USER,'second',True,b['reference'],'5000')
         s.review(GROUP,USER,'new-payment',True,b['reference'],'5000',confirm_new=True)
+        self.assertEqual(self.debt(),-10000)
+    def test_remittance_equal_amount_different_time_and_payer_does_not_warn(self):
+        from remittance import Remittances
+        s=Remittances(self.service);a=self.receipt()
+        b=self.receipt(event='later',data=b'OTHER_PAYER',when='2026/01/02 12:35:56',payer_tail='5678')
+        s.review(GROUP,USER,'first',True,a['reference'],'5000')
+        s.review(GROUP,USER,'second',True,b['reference'],'5000')
+        self.assertEqual(self.debt(),-10000)
+    def test_remittance_missing_matching_fields_does_not_warn(self):
+        from remittance import Remittances
+        s=Remittances(self.service);a=self.receipt(when=None,payer_tail=None)
+        b=self.receipt(event='later',data=b'UNKNOWN_FIELDS',when=None,payer_tail=None)
+        s.review(GROUP,USER,'first',True,a['reference'],'5000')
+        s.review(GROUP,USER,'second',True,b['reference'],'5000')
         self.assertEqual(self.debt(),-10000)
     def test_remittance_does_not_match_unknown_fields_as_wildcards(self):
         r=self.receipt(when=None)
