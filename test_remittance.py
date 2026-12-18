@@ -24,6 +24,42 @@ $5,000
 
 
 class ReceiptParsingTests(unittest.TestCase):
+    def test_multiple_explicit_currency_and_fee_formats(self):
+        for label in ('轉帳金額(元)：新臺幣','匯款金額(NTD)：NTD','付款金額：NT$'):
+            r=parse_receipt('轉帳完成\n'+label+'12,345.00\n手續費金額(元)：NT$15\n交易日期2026/01/02下午1:02:03')
+            self.assertEqual((r['amount'],r['fee'],r['when']),('12345.00','15.00','2026/01/02 13:02:03'))
+        self.assertEqual(parse_receipt('轉帳已完成\nNT$12,345\n免收手續費')['fee'],'0.00')
+    def test_am_pm_roc_weekday_and_equivalent_dates(self):
+        for stamp,expected in (('115年01月02日下午12:03:04','2026/01/02 12:03:04'),
+                               ('2026/01/02(五)上午12:03:04','2026/01/02 00:03:04'),
+                               ('2026-01-02 1:03:04PM','2026/01/02 13:03:04')):
+            r=parse_receipt('轉帳成功\n轉帳金額10\n交易日期'+stamp)
+            self.assertEqual(r['when'],expected)
+        both='轉帳成功\n轉帳金額5,000\n交易金額5000.00\n交易日期115/01/02下午1:03:04\n付款日期2026/01/02 13:03:04'
+        self.assertEqual(parse_receipt(both)['amount'],'5000.00')
+        self.assertEqual(parse_receipt(both)['when'],'2026/01/02 13:03:04')
+        self.assertIsNone(parse_receipt(both+'\n交易日期2026/01/02 13:04:04')['when'])
+        self.assertIsNone(parse_receipt('轉帳成功\n交易日期2026/01/02下午13:03:04')['when'])
+    def test_english_receipt_labels_only_and_failure_rejected(self):
+        raw='Transfer successful\nTransfer amount: TWD 1,234.50\nTransaction date: 2026-01-02 1:03:04 PM\nFrom account: 0000***1234\nTo account: 016\n00000000000123\nTransfer fee: TWD 0'
+        r=parse_receipt(raw)
+        self.assertEqual(r,dict(amount='1234.50',when='2026/01/02 13:03:04',payer_tail='1234',payee_tail='00123',bank='高雄銀行',fee='0.00'))
+        self.assertIsNone(parse_receipt(raw.replace('successful','failed')))
+        self.assertIsNone(parse_receipt(raw.replace('successful','scheduled')))
+        self.assertIsNone(parse_receipt('Transfer successful\nAvailable amount: TWD 9999')['amount'])
+    def test_account_label_variants_do_not_read_balance_or_sender_as_recipient(self):
+        raw='交易成功\n轉帳金額100\n付款人帳戶0000***1234\n收款銀行高雄銀行\n收款人帳戶00000000000123\n扣款帳戶餘額999999\n手續費0'
+        self.assertEqual(parse_receipt(raw)['payer_tail'],'1234')
+        self.assertEqual(parse_receipt(raw)['payee_tail'],'00123')
+        raw='交易成功\n轉帳金額100\n轉入對象016\n00000000000123\n自已帳號****5678\n手續費0'
+        self.assertEqual(parse_receipt(raw)['payer_tail'],'5678')
+        self.assertEqual(parse_receipt(raw)['payee_tail'],'00123')
+    def test_conflicting_fees_or_currencies_are_not_guessed(self):
+        self.assertIsNone(parse_receipt('轉帳成功\n轉帳金額100\n手續費0\n手續費15')['fee'])
+        self.assertIsNone(parse_receipt('轉帳成功\n轉帳金額100\n免手續費\n手續費15')['fee'])
+        self.assertIsNone(parse_receipt('轉帳成功\n轉帳金額USD100')['amount'])
+        for status in ('匯款失敗','匯款處理中','轉帳未完成'):
+            self.assertIsNone(parse_receipt(status+'\n交易明細\n匯款金額100'))
     def test_success_heading_currency_and_recipient_block(self):
         raw='已成功轉帳\n$30,267\n2026/01/02 12:34:56\n轉出帳號\n000000***1234\n轉入帳號\n016 高雄銀行\n00000000000123'
         r=parse_receipt(raw)

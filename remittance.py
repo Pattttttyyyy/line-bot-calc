@@ -30,6 +30,19 @@ COMMANDS = ('/匯款查詢', '/匯款入帳', '/匯款作廢')
 
 def parse_receipt(raw):
     t = unicodedata.normalize('NFKC', raw)
+    # Translate only explicit receipt labels/status headings, not arbitrary prose.
+    aliases = (
+        (r'(?:Transfer|Transaction)\s*(?:successful|success|completed)', '轉帳成功'),
+        (r'(?:Transfer|Transaction)\s*(?:failed|cancelled|scheduled|pending)', '交易失敗'),
+        (r'(?:Transfer|Transaction)\s*(?:date\s*(?:and\s*)?time|date|time)', '交易日期'),
+        (r'(?:Transfer\s*amount|Transaction\s*amount|Amount)', '轉帳金額'),
+        (r'(?:From\s*account|Debit\s*account|Payer\s*account)', '轉出帳號'),
+        (r'(?:To\s*account|Credit\s*account|Recipient\s*account)', '轉入帳號'),
+        (r'(?:Recipient\s*bank|Receiving\s*bank)', '收款銀行'),
+        (r'(?:Handling\s*fee|Transfer\s*fee|Fee)', '手續費'),
+    )
+    for label, replacement in aliases:
+        t=re.sub(r'(?im)^\s*'+label+r'(?=\s|[:：]|$)',replacement,t)
     t = re.sub(r'[ \t\u3000]+', '', t)
     number = r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?'
     # This bank layout has no 金額 label: amount, bank name, 016-account.
@@ -38,7 +51,7 @@ def parse_receipt(raw):
     # structure as a *pending* receipt; no settlement or missing fields inferred.
     header_candidates = re.findall(r'(?m)^([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?)\n(?:[^\n\d]{1,24}\n){1,2}(016)[-－]([0-9]{8,20})(?=\n|$)', t)
     header_digits = header_candidates[0] if len(set(header_candidates)) == 1 else None
-    if '匯款辨識' in t or re.search(r'轉帳失敗|交易失敗|交易取消|預約轉帳|尚未完成', t):
+    if '匯款辨識' in t or re.search(r'轉帳失敗|匯款失敗|交易失敗|交易取消|匯款取消|預約轉帳|尚未完成|(?:轉帳|交易|匯款)(?:未完成|處理中)', t):
         return None
     if not header_digits and not re.search(r'轉帳|匯款|轉出|轉入|付款金額|收款資訊', t):
         return None  # Do not interpret screenshots of the bot or ordinary photos.
@@ -47,10 +60,11 @@ def parse_receipt(raw):
         return None
     # Standalone 金額 is used by single-transfer receipts. Anchor it to a
     # line/colon so 手續費金額 and 可用餘額 cannot become the transfer amount.
-    amounts = re.findall(r'(?:轉帳金額|匯款金額|交易金額|轉出金額|付款金額|(?m:^金額)[:：]|(?m:^金額)(?=\n))[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')(?![0-9.,])', t, re.I)
+    currency=r'(?:NT\$|NTD|TWD|新臺幣|新台幣|\$)'
+    amounts = re.findall(r'(?:轉帳金額|匯款金額|交易金額|轉出金額|付款金額|(?m:^金額)[:：]|(?m:^金額)(?=\n))(?:\((?:NT\$|NTD|TWD|新臺幣|新台幣|元)\))?[:：]?\s*'+currency+r'?\s*(' + number + r')(?![0-9.,])', t, re.I)
     # Successful-transfer screens may show only a currency-prefixed amount.
     # Bind it to the success heading, never balances or notification amounts.
-    amounts += re.findall(r'(?:已成功轉帳|轉帳成功|交易成功)\s*(?:NT\$|NTD|TWD|\$)\s*(' + number + r')(?![0-9.,])',t,re.I)
+    amounts += re.findall(r'(?:已成功轉帳|轉帳成功|交易成功|匯款成功|轉帳(?:已)?完成|匯款完成)\s*'+currency+r'\s*(' + number + r')(?![0-9.,])',t,re.I)
     # Some bank apps put a large, unlabelled amount immediately above the
     # receiving bank/account. Require this exact structure, never first-number.
     if not amounts:
@@ -58,41 +72,54 @@ def parse_receipt(raw):
     if header_digits:
         amounts.append(header_digits[0])
     amount = None
-    if len(set(amounts)) == 1:
+    normalized_amounts=set()
+    for candidate in amounts:
         try:
-            amount = str(money(amounts[0].replace(',', ''), positive=True))
+            normalized_amounts.add(str(money(candidate.replace(',', ''), positive=True)))
         except CreditError:
-            pass
+            normalized_amounts.add(None)
+    if len(normalized_amounts)==1:
+        amount=next(iter(normalized_amounts))
     when = None
-    dates = re.findall(r'(?<!\d)(\d{3,4})[/年.-](\d{1,2})[/月.-](\d{1,2})日?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?', t)
+    dates = re.findall(r'(?<!\d)(\d{3,4})[/年.-](\d{1,2})[/月.-](\d{1,2})日?(?:\([一二三四五六日天]\))?\s*(上午|下午|AM|PM)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?', t,re.I)
     # Repeated dates (e.g. notification and detail) are fine only if equal.
-    if len(set(dates)) == 1:
-        try:
-            y, mo, day, h, mi, sec = dates[0]
-            year = int(y) + (1911 if len(y) == 3 else 0)
-            when = datetime(year, int(mo), int(day), int(h), int(mi), int(sec or 0)).strftime('%Y/%m/%d %H:%M:%S')
-        except ValueError:
-            pass
-    elif not dates:
-        date_only = re.findall(r'(?:付款日期|交易日期|轉帳日期)[:：]?(\d{3,4})[/年.-](\d{1,2})[/月.-](\d{1,2})日?(?!\d)', t)
-        if len(set(date_only)) == 1:
+    if dates:
+        normalized_dates=set()
+        for y,mo,day,prefix,h,mi,sec,suffix in dates:
             try:
-                y, mo, day = date_only[0]
-                year = int(y) + (1911 if len(y) == 3 else 0)
-                when = datetime(year, int(mo), int(day)).strftime('%Y/%m/%d')
+                year=int(y)+(1911 if len(y)==3 else 0)
+                period=(prefix or suffix).upper();hour=int(h)
+                if prefix and suffix and prefix.upper()!=suffix.upper():raise ValueError()
+                if period:
+                    if not 1<=hour<=12:raise ValueError()
+                    hour=hour%12+(12 if period in ('下午','PM') else 0)
+                normalized_dates.add(datetime(year,int(mo),int(day),hour,int(mi),int(sec or 0)).strftime('%Y/%m/%d %H:%M:%S'))
             except ValueError:
-                pass
+                normalized_dates.add(None)
+        if len(normalized_dates)==1:when=next(iter(normalized_dates))
+    elif not dates:
+        date_only = re.findall(r'(?:付款日期|交易日期|轉帳日期|匯款日期)[:：]?(\d{3,4})[/年.-](\d{1,2})[/月.-](\d{1,2})日?(?!\d)', t)
+        normalized_dates=set()
+        for y,mo,day in date_only:
+            try:
+                year = int(y) + (1911 if len(y) == 3 else 0)
+                normalized_dates.add(datetime(year, int(mo), int(day)).strftime('%Y/%m/%d'))
+            except ValueError:
+                normalized_dates.add(None)
+        if len(normalized_dates)==1:when=next(iter(normalized_dates))
     def section(label, stop):
         m = re.search(label + r'[:：]?\s*(.*?)(?=' + stop + r'|$)', t, re.S)
         return m[1] if m else ''
-    payer = section(r'(?:轉出帳[號号戶]|付款帳[號号戶]|扣款帳[號号戶]|我的帳[號号戶]|自己帳[號号戶])', r'餘額|轉入銀行|收款銀行|轉入帳[號号戶]|收款帳[號号戶]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額|可用')
-    payee = section(r'(?:收款資訊|轉入對象|轉入帳[號号戶]|收款帳[號号戶])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|金額|別名|我的帳[號号戶]|自己帳[號号戶]')
-    bank_section = section(r'(?:轉入銀行|收款銀行)(?:代碼)?', r'轉入帳[號号]|收款帳[號号]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
+    payer = section(r'(?:轉出帳[號号戶]|付款(?:人)?帳[號号戶]|扣款帳[號号戶]|我的帳[號号戶]|自[己已]帳[號号戶])', r'餘額|轉入銀行|收款銀行|(?:轉入|收款(?:人)?|存入)帳[號号戶]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額|可用')
+    payee = section(r'(?:收款資訊|轉入對象|(?:轉入|收款(?:人)?|存入)帳[號号戶])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|金額|別名|我的帳[號号戶]|自[己已]帳[號号戶]|扣款帳[號号戶]|付款(?:人)?帳[號号戶]|轉出帳[號号戶]')
+    bank_section = section(r'(?:轉入銀行|收款銀行)(?:代碼)?', r'(?:轉入|收款(?:人)?|存入)帳[號号戶]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
     def tail(block, n):
         groups = re.findall(r'[0-9*＊•●xX-]{' + str(n) + r',}', block)
         candidates = [re.sub(r'\D', '', v)[-n:] for v in groups if re.search(r'\d{' + str(n) + r'}$', v)]
         return candidates[0] if len(set(candidates)) == 1 else None
     banks = re.findall(r'(?:臺灣|台灣|永豐|中國信託|台新|國泰世華|玉山|凱基|三信|第一|合作金庫|華南|彰化|兆豐|台北富邦|臺北富邦|新光|聯邦|遠東|元大|上海|土地|台中|高雄|王道|星展|渣打|滙豐|匯豐)(?:商業)?銀行|中華郵政|郵局|LINEBank', bank_section or payee)
+    if not banks and re.search(r'(?:^|\n|\()016\)?[^\d\n]{0,20}\n?[0-9*＊]{8,20}(?=\n|$)',bank_section or payee):
+        banks=['高雄銀行']
     header = re.search(r'(?m)^' + number + r'\n([^\n\d]{1,20}銀行)\n(\d{3})[-－](\d{8,20})(?=\n|$)', t)
     if header and not payee:
         payee = header[3]
@@ -102,13 +129,15 @@ def parse_receipt(raw):
         payee = header_digits[2]
         if not banks:
             banks = ['高雄銀行']
-    fee_match = re.search(r'手續費[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')', t)
-    fee = None
-    if fee_match:
+    fees = re.findall(r'手續費(?:金額)?(?:\((?:元|NTD|TWD|NT\$)\))?[:：]?\s*'+currency+r'?\s*(' + number + r')(?![0-9.,])', t,re.I)
+    if re.search(r'免(?:收)?手續費|手續費[:：]?(?:免費|免收)',t):fees.append('0')
+    normalized_fees=set()
+    for candidate in fees:
         try:
-            fee = str(money(fee_match[1].replace(',', '')))
+            normalized_fees.add(str(money(candidate.replace(',', ''))))
         except CreditError:
-            pass
+            normalized_fees.add(None)
+    fee=next(iter(normalized_fees)) if len(normalized_fees)==1 else None
     return dict(amount=amount, when=when, payer_tail=tail(payer, 4),
                 bank=banks[0] if len(set(banks)) == 1 else None,
                 payee_tail=tail(payee, 5), fee=fee)
@@ -126,7 +155,7 @@ def merge_receipt_fields(first, second):
 
 
 def ocr_image(data):
-    from PIL import Image, ImageOps, ImageFilter
+    from PIL import Image, ImageOps, ImageFilter, ImageStat
     if not data or len(data) > MAX_BYTES:
         raise CreditError('圖片太大，請傳8MB以下的銀行原始截圖。')
     # Serialize expensive OCR on the existing 512Mi service; no background job.
@@ -155,6 +184,10 @@ def ocr_image(data):
                     # Compact two-column layouts benefit from grayscale contrast
                     # and a different segmentation mode. Bound image size/work.
                     gray = ImageOps.autocontrast(ImageOps.grayscale(image))
+                    # Dark-mode bank apps need a light background on the
+                    # alternate pass; keep the original parse for conflict checks.
+                    if ImageStat.Stat(gray.resize((64,64))).mean[0]<110:
+                        gray=ImageOps.invert(gray)
                     if gray.width < 1200:
                         scale = min(1200 / gray.width, 2400 / gray.height, 2.5)
                         if scale > 1:
