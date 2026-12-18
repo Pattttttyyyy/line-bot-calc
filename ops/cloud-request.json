@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "cd5d75d382181f3e8afb7873f7386d6b3cf30960",
-  "expected_revision": "line-bot-calc-gh-50012895965-1",
-  "request_id": "mycard-3290-inventory-display-fix-20261217"
+  "source_sha": "7b4d6e5211854a3282cd18bcf91319c7976f752a",
+  "expected_revision": "line-bot-calc-gh-50014620867-1",
+  "request_id": "remittance-partial-reconciliation-fix-20261218"
 }
