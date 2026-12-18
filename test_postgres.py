@@ -99,6 +99,16 @@ class PostgreSQLTests(unittest.TestCase):
         self.assertEqual(self.debt(),0);self.assertEqual(sql('SELECT count(*) FROM transactions',fetch=True)[0][0],0)
         self.assertEqual(sql("SELECT count(*) FROM serials WHERE status='available'",fetch=True)[0][0],4)
         self.assertEqual(r['state'],'remittance_pending')
+    def test_xuan_my3290_sale_posts_correct_amount_and_stock_once(self):
+        sql("INSERT INTO products(code) VALUES('MY3290')")
+        sql("INSERT INTO serials(product_id,serial,status) SELECT id,'FAKE_3290_'||n,'available' FROM products CROSS JOIN generate_series(1,2) n WHERE code='MY3290'")
+        items=[dict(product_text='MY3290',quantity=2)]
+        first=self.service.buy(GROUP,USER,'my3290-sale',items)
+        self.assertEqual(first['amount'],Decimal('5954.90'))
+        self.assertEqual(self.debt(),Decimal('5954.90'))
+        self.assertTrue(self.service.buy(GROUP,USER,'my3290-sale',items)['duplicate'])
+        self.assertEqual(self.debt(),Decimal('5954.90'))
+        self.assertEqual(sql("SELECT count(*) FROM serials s JOIN products p ON p.id=s.product_id WHERE p.code='MY3290' AND s.status='sold'",fetch=True)[0][0],2)
     def test_remittance_confirm_admin_only_and_exact_amount(self):
         from remittance import Remittances
         r=self.receipt();s=Remittances(self.service)
