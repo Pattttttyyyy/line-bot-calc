@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "ac2690245d6713a877b4d46a77fb740b0e819619",
-  "expected_revision": "line-bot-calc-gh-50210040571-1",
-  "request_id": "multiple-bank-receipt-formats-20261218"
+  "source_sha": "8bc2216aa40ee4f1bc0ac61e3459ffec72fd21c4",
+  "expected_revision": "line-bot-calc-gh-50212858326-1",
+  "request_id": "remittance-warning-conditions-20261218"
 }
