@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "7b4d6e5211854a3282cd18bcf91319c7976f752a",
-  "expected_revision": "line-bot-calc-gh-50014620867-1",
-  "request_id": "remittance-partial-reconciliation-fix-20261218"
+  "source_sha": "3e0744ccef7127d34ed69ce5c314ddb9e012e664",
+  "expected_revision": "line-bot-calc-gh-50209417297-1",
+  "request_id": "remittance-manual-lookback-20261218"
 }
