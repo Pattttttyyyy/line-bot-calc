@@ -323,7 +323,7 @@ class Remittances:
                     # new transfer. Exact timestamp duplicates above cannot override.
                     cur.execute('''SELECT e.order_no FROM group_credit_events e
                         WHERE e.group_id=%s AND e.kind=ANY(%s) AND e.amount=%s
-                        AND e.created_at BETWEEN %s::timestamptz-interval '10 minutes'
+                        AND e.created_at BETWEEN %s::timestamptz-interval '24 hours'
                                               AND %s::timestamptz+interval '24 hours'
                         AND NOT EXISTS(SELECT 1 FROM group_credit_events r WHERE r.group_id=e.group_id
                             AND r.kind='calculator_reversal' AND r.child_orders @> jsonb_build_array(e.event_id))
