@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "3e0744ccef7127d34ed69ce5c314ddb9e012e664",
-  "expected_revision": "line-bot-calc-gh-50209417297-1",
-  "request_id": "remittance-manual-lookback-20261218"
+  "source_sha": "ac2690245d6713a877b4d46a77fb740b0e819619",
+  "expected_revision": "line-bot-calc-gh-50210040571-1",
+  "request_id": "multiple-bank-receipt-formats-20261218"
 }
