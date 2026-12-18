@@ -42,11 +42,15 @@ def parse_receipt(raw):
         return None
     if not header_digits and not re.search(r'轉帳|匯款|轉出|轉入|付款金額|收款資訊', t):
         return None  # Do not interpret screenshots of the bot or ordinary photos.
-    if not header_digits and not re.search(r'成功|完成|交易明細|交易結果', t):
+    bank_detail=all(label in t for label in ('轉帳日期','轉帳金額','跨行交易序號','收款行回覆戶名'))
+    if not header_digits and not bank_detail and not re.search(r'成功|完成|交易明細|交易結果', t):
         return None
     # Standalone 金額 is used by single-transfer receipts. Anchor it to a
     # line/colon so 手續費金額 and 可用餘額 cannot become the transfer amount.
     amounts = re.findall(r'(?:轉帳金額|匯款金額|交易金額|轉出金額|付款金額|(?m:^金額)[:：]|(?m:^金額)(?=\n))[:：]?\s*(?:NT\$|NTD|TWD|\$)?\s*(' + number + r')(?![0-9.,])', t, re.I)
+    # Successful-transfer screens may show only a currency-prefixed amount.
+    # Bind it to the success heading, never balances or notification amounts.
+    amounts += re.findall(r'(?:已成功轉帳|轉帳成功|交易成功)\s*(?:NT\$|NTD|TWD|\$)\s*(' + number + r')(?![0-9.,])',t,re.I)
     # Some bank apps put a large, unlabelled amount immediately above the
     # receiving bank/account. Require this exact structure, never first-number.
     if not amounts:
@@ -81,8 +85,8 @@ def parse_receipt(raw):
     def section(label, stop):
         m = re.search(label + r'[:：]?\s*(.*?)(?=' + stop + r'|$)', t, re.S)
         return m[1] if m else ''
-    payer = section(r'(?:轉出帳[號号]|付款帳[號号]|扣款帳[號号]|我的帳[號号])', r'餘額|轉入銀行|收款銀行|轉入帳[號号]|收款帳[號号]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額|可用')
-    payee = section(r'(?:收款資訊|轉入帳[號号]|收款帳[號号])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|金額|別名|我的帳[號号]')
+    payer = section(r'(?:轉出帳[號号戶]|付款帳[號号戶]|扣款帳[號号戶]|我的帳[號号戶]|自己帳[號号戶])', r'餘額|轉入銀行|收款銀行|轉入帳[號号戶]|收款帳[號号戶]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額|可用')
+    payee = section(r'(?:收款資訊|轉入對象|轉入帳[號号戶]|收款帳[號号戶])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|金額|別名|我的帳[號号戶]|自己帳[號号戶]')
     bank_section = section(r'(?:轉入銀行|收款銀行)(?:代碼)?', r'轉入帳[號号]|收款帳[號号]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
     def tail(block, n):
         groups = re.findall(r'[0-9*＊•●xX-]{' + str(n) + r',}', block)
@@ -278,7 +282,7 @@ class Remittances:
         finally:
             conn.close()
 
-    def review(self, group, user, event, admin, reference, amount=None, void=False):
+    def review(self, group, user, event, admin, reference, amount=None, void=False, confirm_new=False):
         group_context(group); validate_identity(user, event)
         if not admin:
             raise CreditError('⛔ 只有管理員可以核對銀行入帳或作廢匯款。')
@@ -297,15 +301,45 @@ class Remittances:
                     raise CreditError('這筆匯款已核對或作廢，不會再加帳；請查 /記帳紀錄。')
                 info = json.loads(row['reason'])
                 if not void:
-                    if not all(info.get(k) for k in ('amount','when','payee_tail')):
-                        raise CreditError('金額、時間或收款末五碼辨識不完整，不能使用此指令加帳。請核對銀行後沿用手動收款，並將此紀錄作廢。')
                     value = money(amount, positive=True)
-                    if value != money(info['amount'], positive=True):
+                    if info.get('amount') and value != money(info['amount'], positive=True):
                         raise CreditError('確認金額與辨識金額不同，本次未加帳。請核對銀行後手動收款，並將此紀錄作廢。')
+                    when=info.get('when')
+                    # Serialize confirmations of separately uploaded copies, including
+                    # receipts whose OCR was incomplete at image-save time.
+                    if when and re.fullmatch(r'\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}',when):
+                        cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('remittance-review:'+when+':'+str(value),))
+                        cur.execute('''SELECT group_id,reason FROM group_credit_events
+                            WHERE kind='remittance_confirmed' AND reason::jsonb->>'when'=%s''',(when,))
+                        for prior in cur.fetchall():
+                            old=json.loads(prior['reason'])
+                            if money(old.get('confirmed_amount') or old.get('amount') or '0') != value:
+                                continue
+                            if any(info.get(k) and old.get(k) and info[k]!=old[k] for k in ('payer_tail','payee_tail')):
+                                continue
+                            raise CreditError('同一匯款時間及金額已有入帳紀錄，本次未加帳；請查 /記帳紀錄。')
+                    # Unlinked +amount entries cannot prove a bank transfer identity.
+                    # Warn first; an administrator may explicitly confirm a distinct
+                    # new transfer. Exact timestamp duplicates above cannot override.
+                    cur.execute('''SELECT e.order_no FROM group_credit_events e
+                        WHERE e.group_id=%s AND e.kind=ANY(%s) AND e.amount=%s
+                        AND e.created_at BETWEEN %s::timestamptz-interval '10 minutes'
+                                              AND %s::timestamptz+interval '24 hours'
+                        AND NOT EXISTS(SELECT 1 FROM group_credit_events r WHERE r.group_id=e.group_id
+                            AND r.kind='calculator_reversal' AND r.child_orders @> jsonb_build_array(e.event_id))
+                        ORDER BY e.created_at LIMIT 3''',
+                        (group,['calculator','payment','adjust_credit'],-value,row['created_at'],row['created_at']))
+                    candidates=cur.fetchall()
+                    if candidates and not confirm_new:
+                        raise CreditError('找到附近同金額加帳紀錄：'+ '、'.join(r['order_no'] for r in candidates)+
+                            '。本次未加帳，請先核對；若確定是另一筆新匯款，輸入：\n/匯款入帳 '+reference+' '+str(value)+' 確認新款')
                     from ledger_controls import write
                     result = write(self.service, cur, account, user, 'remittance-credit:'+reference,
                                    -value, '管理員已核對銀行入帳 '+reference, kind='payment', source=[row['event_id']])
                     info['ledger_reference'] = result['record_id']
+                    info['confirmed_amount']=str(value)
+                    info['manual_fields']=[k for k in ('amount','when','payee_tail') if not info.get(k)]
+                    info['distinct_payment_confirmed']=bool(candidates and confirm_new)
                 else:
                     result = dict(void=True)
                     # Zero-amount decision event keeps an immutable audit trail.
@@ -331,8 +365,10 @@ def receipt_text(r):
     lines = [f'【匯款辨識｜{state}】', '金額：'+value('amount')+' 元', '時間：'+value('when'),
              '付款末四碼：'+value('payer_tail'), '收款：'+value('bank')+'／末五碼 '+value('payee_tail'),
              '手續費：'+value('fee')+' 元', '編號：'+r['reference']]
+    if r.get('confirmed_amount'):
+        lines += ['管理員核對實收：'+r['confirmed_amount']+' 元']
     if r['state']==KINDS[0]:
-        lines += ['銀行入帳：尚未核對（不會自動加帳）', '管理員確認銀行已入帳後輸入：',
+        lines += ['銀行入帳：尚未核對（不會自動加帳）', '辨識不完整也可由管理員核對銀行後輸入實收金額；已手動加帳請勿重複操作。', '管理員確認銀行已入帳後輸入：',
                   '/匯款入帳 '+r['reference']+' '+(r.get('amount') or '實收金額')]
     return '\n'.join(lines)
 
@@ -360,10 +396,10 @@ def sync_receipts(records, group, ns):
                     r = latest[0]
                 else:
                     r = snapshot
-                values = [r['reference'], group, r.get('amount') or '', r.get('when') or '',
+                values = [r['reference'], group, r.get('confirmed_amount') or r.get('amount') or '', r.get('when') or '',
                           r.get('payer_tail') or '', r.get('bank') or '', r.get('payee_tail') or '',
                           r.get('fee') or '', {KINDS[0]:'待核對',KINDS[1]:'已核對入帳',KINDS[2]:'已作廢'}[r['state']],
-                          r.get('ledger_reference') or '', '截圖辨識不代表銀行已入帳']
+                          r.get('ledger_reference') or '', '管理員核對實收；原辨識缺漏：'+','.join(r['manual_fields']) if r.get('manual_fields') else '截圖辨識不代表銀行已入帳']
                 if r['reference'] in references:
                     row = references.index(r['reference'])+1
                     sheet.update(range_name=f'A{row}:K{row}',values=[values],value_input_option='RAW')
@@ -427,10 +463,11 @@ def handle_text(event, ns):
                 raise CreditError('格式：/匯款查詢（最近5筆）；或 /匯款查詢 編號。')
         else:
             void = parts[0]=='/匯款作廢'
-            if len(parts)!=(2 if void else 3):
+            confirm_new=not void and len(parts)==4 and parts[3]=='確認新款'
+            if (void and len(parts)!=2) or (not void and len(parts)!=3 and not confirm_new):
                 raise CreditError('格式：/匯款入帳 編號 金額；或 /匯款作廢 編號。僅管理員可操作。')
             result = service.review(group,user,str(event.message.id),admin,parts[1],
-                                    parts[2] if not void else None,void)
+                                    parts[2] if not void else None,void,confirm_new=confirm_new)
             if void:
                 ns['reply'](event,'已作廢匯款 '+parts[1]+'，未調整帳款。')
             else:

@@ -24,6 +24,20 @@ $5,000
 
 
 class ReceiptParsingTests(unittest.TestCase):
+    def test_success_heading_currency_and_recipient_block(self):
+        raw='已成功轉帳\n$30,267\n2026/01/02 12:34:56\n轉出帳號\n000000***1234\n轉入帳號\n016 高雄銀行\n00000000000123'
+        r=parse_receipt(raw)
+        self.assertEqual((r['amount'],r['when'],r['payer_tail'],r['payee_tail']),('30267.00','2026/01/02 12:34:56','1234','00123'))
+        self.assertIsNone(parse_receipt(raw.replace('已成功轉帳','交易失敗')))
+        self.assertIsNone(parse_receipt(raw+'\n轉帳金額 40000')['amount'])
+    def test_recipient_and_own_account_labels(self):
+        raw='交易成功\n2026-01-02 12:35:56\n轉帳金額 45,751\n轉入對象\n測試公司\n016 高雄銀行\n00000000000123\n自己帳號\n*******57037\n可用餘額 ****\n手續費 15'
+        r=parse_receipt(raw)
+        self.assertEqual((r['amount'],r['payer_tail'],r['payee_tail'],r['bank']),('45751.00','7037','00123','高雄銀行'))
+    def test_bank_detail_without_success_heading_is_pending_metadata(self):
+        raw='轉帳日期 2026/01/02\n轉入帳戶 016 高雄銀行 00000000000123\n轉帳金額 $9,151\n扣款帳戶 活期儲蓄存款 ******20982\n扣款帳戶餘額 ****\n手續費 $0\n跨行交易序號 008A8C2A6B\n收款行回覆戶名 測試公司'
+        r=parse_receipt(raw)
+        self.assertEqual((r['amount'],r['when'],r['payer_tail'],r['payee_tail']),('9151.00','2026/01/02','0982','00123'))
     def test_separate_recipient_bank_and_account_layout(self):
         raw = """轉帳成功
 轉出帳號 000000008428

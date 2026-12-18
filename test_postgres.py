@@ -136,7 +136,6 @@ class PostgreSQLTests(unittest.TestCase):
     def test_remittance_void_missing_data_and_undo(self):
         from remittance import Remittances
         s=Remittances(self.service);r=self.receipt(when=None)
-        with self.assertRaises(CreditError):s.review(GROUP,USER,'bad',True,r['reference'],'5000')
         s.review(GROUP,USER,'void',True,r['reference'],void=True)
         self.assertEqual(self.debt(),0)
         with self.assertRaises(CreditError):s.review(GROUP,USER,'bad2',True,r['reference'],'5000')
@@ -146,6 +145,45 @@ class PostgreSQLTests(unittest.TestCase):
         undo_previous(self.service,GROUP,USER,'undo-paid',True)
         self.assertEqual(self.debt(),0)
         with self.assertRaises(CreditError):s.review(GROUP,USER,'no-recredit',True,good['reference'],'5000')
+    def test_remittance_incomplete_admin_amount_is_audited_once(self):
+        from remittance import Remittances
+        s=Remittances(self.service);r=self.receipt(amount=None,when=None,payee_tail=None)
+        with self.assertRaises(CreditError):s.review(GROUP,USER,'nonadmin',False,r['reference'],'5000')
+        self.assertEqual(s.review(GROUP,USER,'manual',True,r['reference'],'5000')['debt'],-5000)
+        import json
+        info=json.loads(sql("SELECT reason FROM group_credit_events WHERE order_no=%s",(r['reference'],),True)[0][0])
+        self.assertEqual(info['confirmed_amount'],'5000.00')
+        self.assertIsNone(info['amount']);self.assertIsNone(info['when'])
+        self.assertEqual(info['manual_fields'],['amount','when','payee_tail'])
+        with self.assertRaises(CreditError):s.review(GROUP,USER,'again',True,r['reference'],'5000')
+    def test_remittance_partial_copies_same_time_confirm_once(self):
+        from remittance import Remittances
+        s=Remittances(self.service)
+        a=self.receipt(amount=None,payer_tail=None,payee_tail=None)
+        b=self.receipt(event='copy',data=b'NEW_COPY',amount=None,payer_tail=None,payee_tail=None)
+        def confirm(r):
+            try:s.review(GROUP,USER,'confirm-'+r['reference'],True,r['reference'],'5000',confirm_new=True);return True
+            except CreditError:return False
+        with ThreadPoolExecutor(max_workers=2) as pool:out=list(pool.map(confirm,[a,b]))
+        self.assertEqual(sum(out),1);self.assertEqual(self.debt(),-5000)
+    def test_remittance_manual_payment_warns_before_distinct_override(self):
+        from remittance import Remittances
+        s=Remittances(self.service);r=self.receipt(when=None)
+        self.service.calculate(GROUP,USER,'manual','+5000',True)
+        with self.assertRaisesRegex(CreditError,'附近同金額'):
+            s.review(GROUP,USER,'confirm',True,r['reference'],'5000')
+        self.assertEqual(self.debt(),-5000)
+        s.review(GROUP,USER,'distinct',True,r['reference'],'5000',confirm_new=True)
+        self.assertEqual(self.debt(),-10000)
+    def test_remittance_equal_amount_different_times_are_not_exact_duplicates(self):
+        from remittance import Remittances
+        s=Remittances(self.service);a=self.receipt()
+        b=self.receipt(event='later',data=b'LATER',when='2026/01/02 12:35:56')
+        s.review(GROUP,USER,'first',True,a['reference'],'5000')
+        with self.assertRaisesRegex(CreditError,'附近同金額'):
+            s.review(GROUP,USER,'second',True,b['reference'],'5000')
+        s.review(GROUP,USER,'new-payment',True,b['reference'],'5000',confirm_new=True)
+        self.assertEqual(self.debt(),-10000)
     def test_remittance_does_not_match_unknown_fields_as_wildcards(self):
         r=self.receipt(when=None)
         another=self.receipt(event='other',data=b'NEW',when=None)
