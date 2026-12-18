@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from group_credit import CreditError
 from remittance import (parse_receipt, ocr_image, download_image, handle_image,
-                        handle_text, receipt_text, sync_receipts, KINDS)
+                        handle_text, receipt_text, sync_receipts, KINDS, duplicate_hint_conditions)
 
 RAW = '''交易成功
 交易日期 2026/01/02 12:34:56
@@ -24,6 +24,14 @@ $5,000
 
 
 class ReceiptParsingTests(unittest.TestCase):
+    def test_duplicate_hint_requires_known_time_or_payer_never_payee(self):
+        original=dict(when='2026/01/02 12:34:56',payer_tail='1234',payee_tail='00123')
+        self.assertEqual(duplicate_hint_conditions(original,original),['匯款時間','付款末四碼'])
+        self.assertEqual(duplicate_hint_conditions(original,dict(original,when=None)),['付款末四碼'])
+        self.assertEqual(duplicate_hint_conditions(original,dict(original,payer_tail=None)),['匯款時間'])
+        self.assertEqual(duplicate_hint_conditions(original,dict(original,when='2026/01/02 12:35:56',payer_tail='5678')),[])
+        self.assertEqual(duplicate_hint_conditions(dict(when=None,payer_tail=None,payee_tail='00123'),dict(when=None,payer_tail=None,payee_tail='00123')),[])
+        self.assertEqual(duplicate_hint_conditions(dict(when='2026/01/02'),dict(when='2026/01/02')),[])
     def test_multiple_explicit_currency_and_fee_formats(self):
         for label in ('轉帳金額(元)：新臺幣','匯款金額(NTD)：NTD','付款金額：NT$'):
             r=parse_receipt('轉帳完成\n'+label+'12,345.00\n手續費金額(元)：NT$15\n交易日期2026/01/02下午1:02:03')

@@ -28,6 +28,19 @@ MAX_BYTES = 8 * 1024 * 1024
 COMMANDS = ('/匯款查詢', '/匯款入帳', '/匯款作廢')
 
 
+def duplicate_hint_conditions(current, previous):
+    """Only comparable bank-transfer fields count; ledger creation time is not one."""
+    matches=[]
+    for key,label,pattern in (
+        ('when','匯款時間',r'\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}'),
+        ('payer_tail','付款末四碼',r'\d{4}'),
+    ):
+        value=current.get(key)
+        if isinstance(value,str) and re.fullmatch(pattern,value) and value==previous.get(key):
+            matches.append(label)
+    return matches
+
+
 def parse_receipt(raw):
     t = unicodedata.normalize('NFKC', raw)
     # Translate only explicit receipt labels/status headings, not arbitrary prose.
@@ -351,20 +364,29 @@ class Remittances:
                             if any(info.get(k) and old.get(k) and info[k]!=old[k] for k in ('payer_tail','payee_tail')):
                                 continue
                             raise CreditError('同一匯款時間及金額已有入帳紀錄，本次未加帳；請查 /記帳紀錄。')
-                    # Unlinked +amount entries cannot prove a bank transfer identity.
-                    # Warn first; an administrator may explicitly confirm a distinct
-                    # new transfer. Exact timestamp duplicates above cannot override.
-                    cur.execute('''SELECT e.order_no FROM group_credit_events e
+                    # Equal amounts alone are not duplicate evidence. Only linked
+                    # bank metadata can supply a matching transfer time/payer tail;
+                    # never substitute ledger creation time or the receiving account.
+                    cur.execute('''SELECT e.order_no,r.reason AS receipt_reason FROM group_credit_events e
+                        JOIN group_credit_events r ON r.group_id=e.group_id
+                            AND r.kind='remittance_confirmed'
+                            AND CASE WHEN r.kind='remittance_confirmed'
+                                THEN r.reason::jsonb->>'ledger_reference' END=e.order_no
                         WHERE e.group_id=%s AND e.kind=ANY(%s) AND e.amount=%s
                         AND e.created_at BETWEEN %s::timestamptz-interval '24 hours'
                                               AND %s::timestamptz+interval '24 hours'
                         AND NOT EXISTS(SELECT 1 FROM group_credit_events r WHERE r.group_id=e.group_id
                             AND r.kind='calculator_reversal' AND r.child_orders @> jsonb_build_array(e.event_id))
-                        ORDER BY e.created_at LIMIT 3''',
+                        ORDER BY e.created_at''',
                         (group,['calculator','payment','adjust_credit'],-value,row['created_at'],row['created_at']))
-                    candidates=cur.fetchall()
+                    candidates=[]
+                    for candidate in cur.fetchall():
+                        matches=duplicate_hint_conditions(info,json.loads(candidate['receipt_reason']))
+                        if matches:candidates.append(dict(candidate,matched_fields=matches))
+                    candidates=candidates[:3]
                     if candidates and not confirm_new:
-                        raise CreditError('找到附近同金額加帳紀錄：'+ '、'.join(r['order_no'] for r in candidates)+
+                        raise CreditError('找到同金額且'+ '／'.join(sorted({k for c in candidates for k in c['matched_fields']}))+
+                            '相同的加帳紀錄：'+ '、'.join(r['order_no'] for r in candidates)+
                             '。本次未加帳，請先核對；若確定是另一筆新匯款，輸入：\n/匯款入帳 '+reference+' '+str(value)+' 確認新款')
                     from ledger_controls import write
                     result = write(self.service, cur, account, user, 'remittance-credit:'+reference,
