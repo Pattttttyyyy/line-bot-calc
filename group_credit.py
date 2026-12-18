@@ -55,7 +55,9 @@ def balance_text(value):
 def customer_products(customer):
     if customer == TEST_CUSTOMER:
         return {TEST_CODE: TEST_FACE}
-    if customer in ('軒', PREPAID_CUSTOMER):
+    if customer == '軒':
+        return dict(MY_FACES,MY3290=3290)
+    if customer == PREPAID_CUSTOMER:
         return MY_FACES
     raise CreditError('此客戶尚未設定自助商品與售價。')
 

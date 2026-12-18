@@ -36,6 +36,15 @@ class FastSaleTests(unittest.TestCase):
         self.assertIs(self.service.buy.call_args.kwargs['transaction'],self.conn)
         self.assertFalse(self.service.buy.call_args.args[4])
         self.ns['parse_quick_sale_message'].assert_called_once_with('/MY1000*1')
+    def test_my3290_aliases_reach_atomic_self_service_route(self):
+        from group_credit_handler import normalize_group_sale
+        for raw in ('/my3290 x 2','/3290 2','/MYCARD3290*2'):
+            self.assertEqual(normalize_group_sale(raw),'/MY3290*2')
+        self.event.message.text='/my3290 x 2'
+        self.ns['parse_quick_sale_message'].return_value=dict(ok=True,items=[dict(product_text='MY3290',quantity=2)])
+        with patch('group_credit_handler.deliver_sale',return_value=True):
+            self.assertTrue(try_fast_group_sale(self.event,self.ns))
+        self.assertEqual(self.service.buy.call_args.args[3],[dict(product_text='MY3290',quantity=2)])
 
     def test_unregistered_group_retains_legacy_route_without_sale(self):
         self.conn.cursor.return_value.__enter__.return_value.fetchone.return_value=None

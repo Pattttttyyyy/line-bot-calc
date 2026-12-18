@@ -108,6 +108,11 @@ def service(db,products=None,chunks=None):
 class PolicyTests(unittest.TestCase):
     def test_my1000(self):self.assertEqual(quote('MY1000',1),(D('900'),D('900')))
     def test_my3000(self):self.assertEqual(quote('MY3000',1)[0],D('2715'))
+    def test_my3290_is_priced_only_for_xuan(self):
+        self.assertEqual(quote('MY3290',2,'軒'),(D('2977.45'),D('5954.90')))
+        for customer in ('小余','測試','其他'):
+            with self.subTest(customer=customer),self.assertRaises(CreditError):
+                quote('MY3290',1,customer)
     def test_my5000(self):self.assertEqual(quote('MY5000',1)[0],D('4525'))
     def test_my10000(self):self.assertEqual(quote('MY1萬',1)[0],D('9050'))
     def test_xiaoyu_prices_without_thousand_discount(self):
