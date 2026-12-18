@@ -170,6 +170,8 @@ class PostgreSQLTests(unittest.TestCase):
         from remittance import Remittances
         s=Remittances(self.service);r=self.receipt(when=None)
         self.service.calculate(GROUP,USER,'manual','+5000',True)
+        # A receipt may be uploaded again hours after a manual +amount entry.
+        sql("UPDATE group_credit_events SET created_at=now()-interval '2 hours' WHERE event_id='manual'")
         with self.assertRaisesRegex(CreditError,'附近同金額'):
             s.review(GROUP,USER,'confirm',True,r['reference'],'5000')
         self.assertEqual(self.debt(),-5000)
