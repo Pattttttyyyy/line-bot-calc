@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from group_credit import CreditError
 from remittance import (parse_receipt, ocr_image, download_image, handle_image,
-                        handle_text, receipt_text, sync_receipts, KINDS, duplicate_hint_conditions)
+                        handle_text, receipt_text, sync_receipts, KINDS, duplicate_hint_conditions,
+                        green_receipt_image)
 
 RAW = '''交易成功
 交易日期 2026/01/02 12:34:56
@@ -24,6 +25,35 @@ $5,000
 
 
 class ReceiptParsingTests(unittest.TestCase):
+    def test_green_bank_yellow_amount_with_unreadable_label(self):
+        raw='交易成功\nSAGE 016高雄銀行\n轉入帳號00000000000123\nUnknownLabel TWD 9,151\n交易時間2026/01/02 23:44:18\n轉出帳號[遮住]\n手續費15'
+        self.assertEqual(parse_receipt(raw),dict(amount='9151.00',when='2026/01/02 23:44:18',
+            payer_tail=None,bank='高雄銀行',payee_tail='00123',fee='15.00'))
+        self.assertIsNone(parse_receipt(raw.replace('交易成功','交易失敗')))
+        self.assertIsNone(parse_receipt(raw+'\nUnknownLabel TWD 1,234')['amount'])
+        self.assertIsNone(parse_receipt(raw.replace('016高雄銀行','999其他銀行'))['amount'])
+        self.assertIsNone(parse_receipt(raw.replace('轉入帳號00000000000123',''))['amount'])
+        self.assertIsNone(parse_receipt(raw.replace('交易時間2026/01/02 23:44:18',''))['amount'])
+        self.assertEqual(parse_receipt(raw+'\n可用餘額TWD99999')['amount'],'9151.00')
+
+    def test_green_bank_original_labels(self):
+        raw='交易成功\n轉入行庫016高雄銀行\n轉入帳號00000000000123\n轉帳金額TWD9,151\n交易時間2026/01/02 23:44:18\n手續費15'
+        self.assertEqual(parse_receipt(raw)['amount'],'9151.00')
+        self.assertEqual(parse_receipt(raw)['bank'],'高雄銀行')
+        self.assertIsNone(parse_receipt(raw.replace('TWD9,151','TWD9.151'))['amount'])
+
+    def test_one_green_panel_isolated_from_surrounding_chat(self):
+        from PIL import ImageDraw
+        image=Image.new('RGB',(700,1500),'white');draw=ImageDraw.Draw(image)
+        draw.rectangle((80,700,340,960),fill=(120,190,155))
+        isolated=green_receipt_image(image)
+        self.assertIsNotNone(isolated)
+        self.assertLess(isolated.width,350)
+        self.assertLess(isolated.height,700)
+        self.assertIsNone(green_receipt_image(Image.new('RGB',(700,1500),'white')))
+        draw.rectangle((80,150,340,410),fill=(120,190,155))
+        self.assertIsNone(green_receipt_image(image))
+
     def test_duplicate_hint_requires_known_time_or_payer_never_payee(self):
         original=dict(when='2026/01/02 12:34:56',payer_tail='1234',payee_tail='00123')
         self.assertEqual(duplicate_hint_conditions(original,original),['匯款時間','付款末四碼'])

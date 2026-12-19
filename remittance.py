@@ -78,6 +78,16 @@ def parse_receipt(raw):
     # Successful-transfer screens may show only a currency-prefixed amount.
     # Bind it to the success heading, never balances or notification amounts.
     amounts += re.findall(r'(?:已成功轉帳|轉帳成功|交易成功|匯款成功|轉帳(?:已)?完成|匯款完成)\s*'+currency+r'\s*(' + number + r')(?![0-9.,])',t,re.I)
+    # Green bank screens can lose the amount label while retaining yellow
+    # TWD digits. Require the bank-code/account/time layout, not an isolated
+    # currency amount in a notification, balance or bot message.
+    green_layout = (re.search(r'(?:轉入行[庫應][:：]?016[^\n]*|(?m:^[^\d\n]{0,12}016高雄銀行))\n',t)
+                    and re.search(r'轉入帳[號号][:：]?\s*\d{8,20}(?=\n|$)',t)
+                    and re.search(r'交易時間[:：]?\s*\d{4}[/.-]\d{1,2}[/.-]\d{1,2}\s*\d{1,2}:\d{2}:\d{2}',t))
+    if not amounts and green_layout:
+        for line in t.splitlines():
+            if not re.search(r'手續費|餘額|可用|備註',line):
+                amounts += re.findall(r'TWD('+number+r')(?![0-9.,])',line,re.I)
     # Some bank apps put a large, unlabelled amount immediately above the
     # receiving bank/account. Require this exact structure, never first-number.
     if not amounts:
@@ -125,12 +135,14 @@ def parse_receipt(raw):
         return m[1] if m else ''
     payer = section(r'(?:轉出帳[號号戶]|付款(?:人)?帳[號号戶]|扣款帳[號号戶]|我的帳[號号戶]|自[己已]帳[號号戶])', r'餘額|轉入銀行|收款銀行|(?:轉入|收款(?:人)?|存入)帳[號号戶]|手續費|轉入戶名|收款資訊|交易序號|交易日期|轉帳日期|轉帳金額|可用')
     payee = section(r'(?:收款資訊|轉入對象|(?:轉入|收款(?:人)?|存入)帳[號号戶])', r'轉入戶名|收款戶名|收款人戶名|戶名|手續費|備註|留言|展開|交易序號|交易日期|轉帳日期|轉帳金額|匯款金額|金額|別名|我的帳[號号戶]|自[己已]帳[號号戶]|扣款帳[號号戶]|付款(?:人)?帳[號号戶]|轉出帳[號号戶]')
-    bank_section = section(r'(?:轉入銀行|收款銀行)(?:代碼)?', r'(?:轉入|收款(?:人)?|存入)帳[號号戶]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
+    bank_section = section(r'(?:轉入銀行|收款銀行|轉入行[庫應])(?:代碼)?', r'(?:轉入|收款(?:人)?|存入)帳[號号戶]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
     def tail(block, n):
         groups = re.findall(r'[0-9*＊•●xX-]{' + str(n) + r',}', block)
         candidates = [re.sub(r'\D', '', v)[-n:] for v in groups if re.search(r'\d{' + str(n) + r'}$', v)]
         return candidates[0] if len(set(candidates)) == 1 else None
     banks = re.findall(r'(?:臺灣|台灣|永豐|中國信託|台新|國泰世華|玉山|凱基|三信|第一|合作金庫|華南|彰化|兆豐|台北富邦|臺北富邦|新光|聯邦|遠東|元大|上海|土地|台中|高雄|王道|星展|渣打|滙豐|匯豐)(?:商業)?銀行|中華郵政|郵局|LINEBank', bank_section or payee)
+    if not banks and green_layout and (re.fullmatch(r'016[^\d\n]{0,20}\n?',bank_section) or '016高雄銀行' in t):
+        banks=['高雄銀行']
     if not banks and re.search(r'(?:^|\n|\()016\)?[^\d\n]{0,20}\n?[0-9*＊]{8,20}(?=\n|$)',bank_section or payee):
         banks=['高雄銀行']
     header = re.search(r'(?m)^' + number + r'\n([^\n\d]{1,20}銀行)\n(\d{3})[-－](\d{8,20})(?=\n|$)', t)
@@ -167,6 +179,45 @@ def merge_receipt_fields(first, second):
             else None for key in first}
 
 
+def green_receipt_image(image):
+    """Isolate one green bank panel and retain its white transaction details.
+
+    Color geometry alone never validates a receipt. Existing status/field
+    parsing still applies; multiple panels are deliberately not selected.
+    """
+    from PIL import Image, ImageOps
+    from statistics import median
+    probe=image.copy()
+    probe.thumbnail((320,800))
+    pixels=probe.load(); bands=[]; active=[]
+    for y in range(probe.height):
+        xs=[x for x in range(probe.width) if
+            pixels[x,y][1]>90 and pixels[x,y][0]<pixels[x,y][1]*.9
+            and pixels[x,y][2]<pixels[x,y][1]*.95]
+        if len(xs)>=probe.width*.22:
+            active.append((y,min(xs),max(xs)+1))
+        elif active:
+            bands.append(active);active=[]
+    if active:bands.append(active)
+    bands=[b for b in bands if len(b)>=max(35,probe.height*.10)]
+    if len(bands)!=1:return None
+    band=bands[0]; left=int(median(v[1] for v in band));right=int(median(v[2] for v in band))
+    top=band[0][0];bottom=band[-1][0]+1;height=bottom-top
+    if not .65<=height/max(1,right-left)<=1.8:return None
+    sx=image.width/probe.width;sy=image.height/probe.height
+    box=(max(0,round(left*sx)),max(0,round((top-height*.15)*sy)),
+         min(image.width,round(right*sx)),min(image.height,round((bottom+height)*sy)))
+    crop=image.crop(box)
+    gray=ImageOps.grayscale(crop)
+    panel_top=max(0,round(top*sy)-box[1]);panel_bottom=min(crop.height,round(bottom*sy)-box[1])
+    # White and yellow lettering both have stronger red than the green
+    # background. Preserve antialiasing rather than thresholding tiny glyphs.
+    panel=crop.crop((0,panel_top,crop.width,panel_bottom))
+    clean=ImageOps.invert(panel.convert('L',(5,-3.25,0,-60)))
+    gray.paste(clean,(0,panel_top))
+    return gray.convert('RGB')
+
+
 def ocr_image(data):
     from PIL import Image, ImageOps, ImageFilter, ImageStat
     if not data or len(data) > MAX_BYTES:
@@ -180,10 +231,12 @@ def ocr_image(data):
             if source.width * source.height > 12_000_000:
                 raise CreditError('圖片尺寸太大，請傳銀行原始截圖。')
             image = ImageOps.exif_transpose(source).convert('RGB')
+            green=green_receipt_image(image)
+            if green is not None:image=green
             image.thumbnail((1800, 2400))
             # Small LINE originals need scaling before Chinese segmentation,
             # not only after an initial failed pass. Keep memory bounded.
-            scale = min(1200 / image.width, 2400 / image.height, 3)
+            scale = min(1200 / image.width, 2400 / image.height, 4 if green is not None else 3)
             if scale > 1:
                 image = image.resize((round(image.width * scale), round(image.height * scale)), Image.Resampling.LANCZOS)
             with tempfile.TemporaryDirectory(prefix='remittance-') as tmp:
