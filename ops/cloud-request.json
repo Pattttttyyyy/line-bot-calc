@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "53d7c32598a119d5604a2db291f13e0e96ce0d30",
-  "expected_revision": "line-bot-calc-gh-50212858326-1",
-  "request_id": "xuan-my3290-self-service-20261218"
+  "source_sha": "20c495885479d309810cf3106c8743ad565e0dff",
+  "expected_revision": "line-bot-calc-gh-50292833177-1",
+  "request_id": "green-receipt-ocr-20261220"
 }
