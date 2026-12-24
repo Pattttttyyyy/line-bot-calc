@@ -106,7 +106,7 @@ def service(db,products=None,chunks=None):
 
 
 class PolicyTests(unittest.TestCase):
-    def test_my1000(self):self.assertEqual(quote('MY1000',1),(D('900'),D('900')))
+    def test_my1000(self):self.assertEqual(quote('MY1000',1),(D('905'),D('905')))
     def test_my3000(self):self.assertEqual(quote('MY3000',1)[0],D('2715'))
     def test_my3290_is_priced_only_for_xuan(self):
         self.assertEqual(quote('MY3290',2,'軒'),(D('2977.45'),D('5954.90')))
@@ -118,7 +118,7 @@ class PolicyTests(unittest.TestCase):
     def test_xiaoyu_prices_without_thousand_discount(self):
         for code,unit in [('MY1000','905'),('MY3000','2715'),('MY5000','4525'),('MY1萬','9050')]:
             self.assertEqual(quote(code,2,'小余'),(D(unit),D(unit)*2))
-        self.assertEqual(quote('MY1000',1,'軒')[0],D('900'))
+        self.assertEqual(quote('MY1000',1,'軒')[0],D('905'))
     def test_prepaid_zero_credit_exact_and_insufficient(self):
         self.assertEqual(checked_debt(-905,0,905,True),D('0'))
         for balance in (0,-904,100):
@@ -146,7 +146,7 @@ class PolicyTests(unittest.TestCase):
 class TestCustomerTests(unittest.TestCase):
     def test_test_price_stays_905_when_xuan_my1000_changes(self):
         self.assertEqual(quote('test100',2,'測試'),(D('905'),D('1810')))
-        self.assertEqual(quote('MY1000',2),(D('900'),D('1800')))
+        self.assertEqual(quote('MY1000',2),(D('905'),D('1810')))
     def test_production_cannot_buy_test_card(self):
         with self.assertRaises(CreditError):quote('test100',1)
     def test_test_cannot_buy_any_production_card(self):
@@ -174,15 +174,15 @@ class TransactionTests(unittest.TestCase):
         return s.buy(GROUP,user,event,[dict(product_text=code,quantity=qty)])
     def test_success_prices_debt_serial_case(self):
         db=MemoryDB();r=self.buy(service(db),qty=2)
-        self.assertEqual(r['debt'],D('1800'));self.assertEqual(db.state['account']['debt'],D('1800'))
+        self.assertEqual(r['debt'],D('1810'));self.assertEqual(db.state['account']['debt'],D('1810'))
         self.assertEqual(r['items'][0]['serials'][0],'MixedCase_1\npinLower_1')
-        self.assertEqual(db.state['transactions'][0]['sale_amount'],D('1800'))
+        self.assertEqual(db.state['transactions'][0]['sale_amount'],D('1810'))
         self.assertTrue(db.connections[-1].committed)
     def test_duplicate_does_not_charge_or_allocate(self):
         db=MemoryDB();s=service(db);first=self.buy(s);r=self.buy(s)
         self.assertTrue(r['duplicate']);self.assertEqual(r['order_no'],first['order_no'])
         self.assertEqual(db.inventory_reads,1);self.assertEqual(len(db.state['transactions']),1)
-        self.assertEqual(db.state['account']['debt'],D('900'))
+        self.assertEqual(db.state['account']['debt'],D('905'))
     def test_group_member_not_global_member(self):
         db=MemoryDB()
         with self.assertRaises(CreditError):self.buy(service(db),user=OTHER)
@@ -198,7 +198,7 @@ class TransactionTests(unittest.TestCase):
             except CreditError:return None
         with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(run,range(2)))
         self.assertEqual(sum(r is not None for r in results),1)
-        self.assertEqual(db.state['account']['debt'],D('900'))
+        self.assertEqual(db.state['account']['debt'],D('905'))
         self.assertEqual(sum(c['status']=='sold' for c in db.state['cards']),1)
     def test_insufficient_stock_rolls_back(self):
         db=MemoryDB();before=copy.deepcopy(db.state)
@@ -243,14 +243,14 @@ class TransactionTests(unittest.TestCase):
     def test_payment_resumes_after_cap(self):
         db=MemoryDB(limit='905',debt='905');s=service(db)
         s.manage(GROUP,USER,'payment','payment','905','銀行入帳',True)
-        self.assertEqual(self.buy(s)['debt'],D('900'))
+        self.assertEqual(self.buy(s)['debt'],D('905'))
     def test_overpayment_keeps_prepaid_and_sale_consumes_it(self):
         db=MemoryDB(debt='100');s=service(db)
         self.assertEqual(s.manage(GROUP,USER,'m','payment','1100','銀行',True)['debt'],D('-1000'))
-        self.assertEqual(self.buy(s)['debt'],D('-100'))
-        self.assertEqual(self.buy(s,event='second')['debt'],D('800'))
+        self.assertEqual(self.buy(s)['debt'],D('-95'))
+        self.assertEqual(self.buy(s,event='second')['debt'],D('810'))
     def test_prepaid_still_enforces_credit_limit(self):
-        db=MemoryDB(limit='100',debt='-800');s=service(db)
+        db=MemoryDB(limit='100',debt='-805');s=service(db)
         self.assertEqual(self.buy(s)['debt'],D('100'))
         with self.assertRaises(CreditError):self.buy(s,event='over-cap')
         self.assertEqual(db.state['account']['debt'],D('100'))
@@ -304,7 +304,7 @@ class TransactionTests(unittest.TestCase):
     def test_uncertain_delivery_keeps_cards_and_debt(self):
         db=MemoryDB();s=service(db);self.buy(s)
         s.delivery(GROUP,'message-1','uncertain')
-        self.assertEqual(db.state['account']['debt'],D('900'))
+        self.assertEqual(db.state['account']['debt'],D('905'))
         self.assertEqual(sum(c['status']=='sold' for c in db.state['cards']),1)
         self.assertEqual(db.state['events'][(GROUP,'message-1')]['delivery_status'],'uncertain')
     def test_resend_original_without_charge_or_new_cards(self):
@@ -312,7 +312,7 @@ class TransactionTests(unittest.TestCase):
         result=s.resend(GROUP,USER,'resend-1',original['order_no'],admin=True)
         self.assertIn('MixedCase_1',result['serial_chunks'][0])
         self.assertEqual(db.inventory_reads,1)
-        self.assertEqual(db.state['account']['debt'],D('900'))
+        self.assertEqual(db.state['account']['debt'],D('905'))
         self.assertEqual(len(db.state['transactions']),1)
         self.assertTrue(s.resend(GROUP,USER,'resend-1',original['order_no'],admin=True)['duplicate'])
     def test_resend_admin_only(self):
