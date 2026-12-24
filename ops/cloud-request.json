@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "20c495885479d309810cf3106c8743ad565e0dff",
-  "expected_revision": "line-bot-calc-gh-50292833177-1",
-  "request_id": "green-receipt-ocr-20261220"
+  "source_sha": "d99cfe15f6c88ce7954638510ff6ed13f0165463",
+  "expected_revision": "line-bot-calc-gh-50510184437-1",
+  "request_id": "xuan-all-mycard-905-20261224"
 }
