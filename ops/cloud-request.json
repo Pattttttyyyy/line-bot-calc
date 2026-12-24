@@ -1,6 +1,6 @@
 {
   "mode": "deploy",
-  "source_sha": "d99cfe15f6c88ce7954638510ff6ed13f0165463",
+  "source_sha": "83de948175b1fde8bed8eb396535e93409950416",
   "expected_revision": "line-bot-calc-gh-50510184437-1",
-  "request_id": "xuan-all-mycard-905-20261224"
+  "request_id": "xuan-all-mycard-905-20261224-v2"
 }
