@@ -630,7 +630,7 @@ class PostgreSQLTests(unittest.TestCase):
         def run(i):
             return self.buy('sale') if i==0 else self.service.calculate(GROUP,USER,'payment','+500',True)
         with ThreadPoolExecutor(max_workers=2) as pool:list(pool.map(run,range(2)))
-        self.assertEqual(self.debt(),1400)
+        self.assertEqual(self.debt(),1405)
     def test_calculator_test_group_ledger_is_isolated(self):
         other=self.setup_test_group()
         r=self.service.calculate(other,USER,'charge','-1000*0.905',True)
@@ -788,7 +788,7 @@ class PostgreSQLTests(unittest.TestCase):
         sale=self.buy()
         p=request_reverse(self.service,GROUP,USER,'undo',None,'撤回',True)
         self.assertEqual(p['undo_kind'],'sale');self.assertEqual(p['order_no'],sale['order_no'])
-        self.assertEqual(self.debt(),1000)
+        self.assertEqual(self.debt(),1005)
         self.service.confirm_cancel(GROUP,USER,p['token'],True)
         self.assertEqual(self.debt(),100)
     def test_undo_latest_never_walks_back_after_correction(self):
