@@ -43,6 +43,11 @@ def duplicate_hint_conditions(current, previous):
 
 def parse_receipt(raw):
     t = unicodedata.normalize('NFKC', raw)
+    # Narrow label corrections seen on small mobile receipts. Do not replace
+    # digits or guess account characters/amounts from the bank template.
+    t = re.sub(r'(?m)^(\s*)塌入(帳[號号]|戶名)', r'\1轉入\2', t)
+    t = re.sub(r'(?m)^(\s*)塌出(帳[號号])', r'\1轉出\2', t)
+    t = re.sub(r'(?m)^(\s*)手[續疆][費綿習旨](?=\s|[:：]|\$|\d|$)', r'\1手續費', t)
     # Translate only explicit receipt labels/status headings, not arbitrary prose.
     aliases = (
         (r'(?:Transfer|Transaction)\s*(?:successful|success|completed)', '轉帳成功'),
@@ -138,7 +143,10 @@ def parse_receipt(raw):
     bank_section = section(r'(?:轉入銀行|收款銀行|轉入行[庫應])(?:代碼)?', r'(?:轉入|收款(?:人)?|存入)帳[號号戶]|戶名|別名|手續費|轉帳金額|交易序號|交易日期|轉帳日期|備註')
     def tail(block, n):
         groups = re.findall(r'[0-9*＊•●xX-]{' + str(n) + r',}', block)
-        candidates = [re.sub(r'\D', '', v)[-n:] for v in groups if re.search(r'\d{' + str(n) + r'}$', v)]
+        # Hyphens separate visible account digits, including 96-2-00. Keep
+        # masking characters so a hidden digit cannot be joined into a tail.
+        groups = [v.replace('-', '') for v in groups]
+        candidates = [v[-n:] for v in groups if re.search(r'\d{' + str(n) + r'}$', v)]
         return candidates[0] if len(set(candidates)) == 1 else None
     banks = re.findall(r'(?:臺灣|台灣|永豐|中國信託|台新|國泰世華|玉山|凱基|三信|第一|合作金庫|華南|彰化|兆豐|台北富邦|臺北富邦|新光|聯邦|遠東|元大|上海|土地|台中|高雄|王道|星展|渣打|滙豐|匯豐)(?:商業)?銀行|中華郵政|郵局|LINEBank', bank_section or payee)
     if not banks and green_layout and (re.fullmatch(r'016[^\d\n]{0,20}\n?',bank_section) or '016高雄銀行' in t):
@@ -208,14 +216,10 @@ def green_receipt_image(image):
     box=(max(0,round(left*sx)),max(0,round((top-height*.15)*sy)),
          min(image.width,round(right*sx)),min(image.height,round((bottom+height)*sy)))
     crop=image.crop(box)
-    gray=ImageOps.grayscale(crop)
-    panel_top=max(0,round(top*sy)-box[1]);panel_bottom=min(crop.height,round(bottom*sy)-box[1])
-    # White and yellow lettering both have stronger red than the green
-    # background. Preserve antialiasing rather than thresholding tiny glyphs.
-    panel=crop.crop((0,panel_top,crop.width,panel_bottom))
-    clean=ImageOps.invert(panel.convert('L',(5,-3.25,0,-60)))
-    gray.paste(clean,(0,panel_top))
-    return gray.convert('RGB')
+    # Keep original color on the first pass: aggressive channel subtraction
+    # erases yellow amount labels and changes tiny account digits. The OCR
+    # fallback already supplies a separate grayscale/contrast pass.
+    return crop
 
 
 def ocr_image(data):
@@ -273,12 +277,18 @@ def ocr_image(data):
                     # Chinese-only recognition helps labels that the mixed
                     # model treats as Latin text. Never overwrite disagreement.
                     remaining = deadline - time.monotonic()
-                    if (fields is None or fields.get('amount') is None) and not conflicts and remaining >= 1:
+                    if (fields is None or any(fields.get(k) is None and k not in conflicts for k in ('amount','when','payer_tail','bank','payee_tail','fee'))) and remaining >= 1:
                         try:
-                            result = subprocess.run(['tesseract', path, 'stdout', '-l', 'chi_tra', '--psm', '6'],
+                            result = subprocess.run(['tesseract', path, 'stdout', '-l', 'chi_tra', '--psm', '4' if fields and fields.get('amount') else '6'],
                                                     env=dict(os.environ, OMP_THREAD_LIMIT='1'),
                                                     capture_output=True, text=True, timeout=min(6, remaining), check=True)
-                            fields = merge_receipt_fields(fields, parse_receipt(result.stdout))
+                            third = parse_receipt(result.stdout)
+                            conflicts.update(k for k in (fields or {}) if fields.get(k) and
+                                             (third or {}).get(k) and fields[k] != third[k])
+                            fields = merge_receipt_fields(fields, third)
+                            if fields:
+                                for key in conflicts:
+                                    fields[key] = None
                         except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
                             pass
                 return fields
@@ -592,3 +602,4 @@ def handle_text(event, ns):
         print('REMITTANCE_REVIEW_ERROR',type(exc).__name__,flush=True)
         ns['reply'](event,'匯款處理結果請先查 /匯款查詢 及 /記帳紀錄，勿另行手動重複加帳。')
     return True
+
