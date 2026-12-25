@@ -25,6 +25,32 @@ $5,000
 
 
 class ReceiptParsingTests(unittest.TestCase):
+    def test_segmented_masked_account_preserves_visible_tail_only(self):
+        raw=RAW.replace('000**0*1234','6228-**-***96-2-00')
+        self.assertEqual(parse_receipt(raw)['payer_tail'],'6200')
+        self.assertIsNone(parse_receipt(raw.replace('***96-2-00','***96-*-00'))['payer_tail'])
+        self.assertEqual(parse_receipt(RAW.replace('000**0*1234','0000-0012-34'))['payer_tail'],'1234')
+
+    def test_compact_receipt_ocr_label_variants(self):
+        raw=RAW.replace('轉出帳號','塌出帳號').replace('轉入帳號','塌入帳號').replace('手續費','手疆習')
+        self.assertEqual(parse_receipt(raw),parse_receipt(RAW))
+        self.assertIsNone(parse_receipt(raw.replace('交易成功','交易失敗')))
+
+    def test_green_panel_keeps_original_color(self):
+        from PIL import ImageDraw
+        image=Image.new('RGB',(700,1500),'white')
+        ImageDraw.Draw(image).rectangle((80,700,340,960),fill=(120,190,155))
+        self.assertIn((120,190,155),set(green_receipt_image(image).getdata()))
+
+    def test_third_pass_fills_fee_without_resurrecting_conflicting_amount(self):
+        image=io.BytesIO();Image.new('RGB',(300,500),'white').save(image,format='PNG')
+        first=RAW.replace('手續費 $15','')
+        second=first.replace('$5,000','$6,000')
+        with patch('remittance.subprocess.run',side_effect=[SimpleNamespace(stdout=first),SimpleNamespace(stdout=second),SimpleNamespace(stdout=RAW)]):
+            fields=ocr_image(image.getvalue())
+        self.assertIsNone(fields['amount'])
+        self.assertEqual(fields['fee'],'15.00')
+
     def test_green_bank_yellow_amount_with_unreadable_label(self):
         raw='交易成功\nSAGE 016高雄銀行\n轉入帳號00000000000123\nUnknownLabel TWD 9,151\n交易時間2026/01/02 23:44:18\n轉出帳號[遮住]\n手續費15'
         self.assertEqual(parse_receipt(raw),dict(amount='9151.00',when='2026/01/02 23:44:18',
@@ -306,3 +332,4 @@ class ReceiptRoutingTests(unittest.TestCase):
         self.assertTrue(sync_receipts([r],'group:FAKE',ns));sheet.append_row.assert_not_called()
         self.assertEqual(sheet.update.call_args.kwargs['value_input_option'],'RAW')
         self.assertEqual(sheet.update.call_args.kwargs['values'][0][6],'00123')
+
