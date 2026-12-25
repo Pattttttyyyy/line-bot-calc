@@ -1,6 +1,5 @@
 {
-  "mode": "deploy",
-  "source_sha": "83de948175b1fde8bed8eb396535e93409950416",
-  "expected_revision": "line-bot-calc-gh-50510184437-1",
-  "request_id": "xuan-all-mycard-905-20261224-v2"
+  "mode": "check",
+  "source_sha": "dabec4af5280ac9259ff68bdf65aec4c7180f154",
+  "request_id": "postal-receipt-predeploy-20261225"
 }
