@@ -1,5 +1,6 @@
 {
-  "mode": "check",
-  "source_sha": "dabec4af5280ac9259ff68bdf65aec4c7180f154",
-  "request_id": "postal-receipt-predeploy-20261225"
+  "mode": "deploy",
+  "source_sha": "008b2162744aa5dcd7017d40122d1514e78734d0",
+  "expected_revision": "line-bot-calc-gh-51522587259-1",
+  "request_id": "postal-and-green-receipt-ocr-20261225"
 }
