@@ -7,7 +7,7 @@ from PIL import Image
 from group_credit import CreditError
 from remittance import (parse_receipt, ocr_image, download_image, handle_image,
                         handle_text, receipt_text, sync_receipts, KINDS, duplicate_hint_conditions,
-                        green_receipt_image)
+                        green_receipt_image, postal_receipt_image)
 
 RAW = '''交易成功
 交易日期 2026/01/02 12:34:56
@@ -23,8 +23,81 @@ $5,000
 手續費 $15
 '''
 
+POSTAL_RAW='''000000-0001234-5
+立即轉帳
+115/12/25
+跨行
+016 高雄銀行
+00000000000123
+測試公司
+1151225TR1234567
+115/12/25 - 21:17:18
+轉帳金額
+4,525
+'''
+
+STATEMENT_RAW='''臺幣活存帳戶明細
+臺幣活期存款 $658,908
+00000000000123
+交易明細 預約轉帳管理
+25 IATM轉入 $27,450
+822-****1146
+25 IATM轉入 $4,525
+700-****2345
+轉出帳號 700 中華郵政股份有限公司
+000000000002345
+交易時間 2026/12/25 21:17:28
+餘額 $631,458
+備忘錄 測試
+25 IATM轉入 $18,300
+006-****7818
+'''
+
 
 class ReceiptParsingTests(unittest.TestCase):
+    def test_postal_unlabelled_table_is_pending_metadata(self):
+        self.assertEqual(parse_receipt(POSTAL_RAW),dict(amount='4525.00',when='2026/12/25 21:17:18',
+            payer_tail='2345',bank='高雄銀行',payee_tail='00123',fee=None))
+        self.assertIsNone(parse_receipt(POSTAL_RAW.replace('4,525',''))['amount'])
+        self.assertIsNone(parse_receipt(POSTAL_RAW+'\n9,000')['amount'])
+
+    def test_postal_table_requires_reference_both_accounts_and_date(self):
+        for missing in ('1151225TR1234567','000000-0001234-5','016 高雄銀行','00000000000123','跨行'):
+            self.assertIsNone(parse_receipt(POSTAL_RAW.replace(missing,'')))
+        for extra in ('交易失敗','預約轉帳','匯款辨識｜待核對','可用餘額100,000'):
+            self.assertIsNone(parse_receipt(POSTAL_RAW+'\n'+extra))
+        self.assertIsNone(parse_receipt(POSTAL_RAW.replace('115/12/25\n','115/12/24\n',1)))
+
+    def test_incoming_statement_selects_only_expanded_amount(self):
+        self.assertEqual(parse_receipt(STATEMENT_RAW),dict(amount='4525.00',when='2026/12/25 21:17:28',
+            payer_tail='2345',bank=None,payee_tail='00123',fee=None))
+        self.assertEqual(parse_receipt(STATEMENT_RAW.replace('有限公司\n','有限公司\n\n'))['amount'],'4525.00')
+
+    def test_statement_does_not_guess_collapsed_or_multiple_expanded_items(self):
+        self.assertIsNone(parse_receipt(STATEMENT_RAW.replace('轉出帳號','未知欄位')))
+        self.assertIsNone(parse_receipt(STATEMENT_RAW.replace('交易時間','未知欄位')))
+        second='''轉出帳號700中華郵政股份有限公司
+000000000009876
+交易時間2026/12/25 22:17:28
+'''
+        self.assertIsNone(parse_receipt(STATEMENT_RAW+second))
+
+    def test_familiar_account_hint_is_only_a_hint(self):
+        r=dict(parse_receipt(RAW),reference='R'+'A'*16,state=KINDS[0],payer_hint='小魚常用帳戶提示')
+        self.assertIn('小魚常用帳戶提示',receipt_text(r))
+        self.assertIn('不會自動加帳',receipt_text(r))
+
+    def test_postal_table_isolated_from_surrounding_chat(self):
+        from PIL import ImageDraw
+        image=Image.new('RGB',(700,1500),'white');draw=ImageDraw.Draw(image)
+        draw.rectangle((80,400,84,930),fill=(100,190,230))
+        draw.rectangle((80,900,340,930),fill=(100,190,230))
+        isolated=postal_receipt_image(image)
+        self.assertIsNotNone(isolated)
+        self.assertLess(isolated.width,350)
+        self.assertLess(isolated.height,650)
+        self.assertIsNone(postal_receipt_image(Image.new('RGB',(700,1500),'white')))
+
     def test_segmented_masked_account_preserves_visible_tail_only(self):
         raw=RAW.replace('000**0*1234','6228-**-***96-2-00')
         self.assertEqual(parse_receipt(raw)['payer_tail'],'6200')
