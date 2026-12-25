@@ -41,6 +41,63 @@ def duplicate_hint_conditions(current, previous):
     return matches
 
 
+def detail_receipt(t):
+    """Read one expanded incoming item or a strongly structured postal slip.
+
+    Balances and collapsed list items are never transfer amounts. These are
+    pending metadata only; account familiarity is not evidence of settlement.
+    """
+    number = r'[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?'
+    stamp = r'(\d{3,4})/(\d{1,2})/(\d{1,2})\s*[-－]?\s*(\d{1,2}):(\d{2}):(\d{2})(?!\d)'
+    def normalized(match):
+        y,mo,d,h,mi,s=match.groups()
+        try:
+            return datetime(int(y)+(1911 if len(y)==3 else 0),int(mo),int(d),int(h),int(mi),int(s)).strftime('%Y/%m/%d %H:%M:%S')
+        except ValueError:
+            return None
+    if '交易明細' in t and re.search(r'臺幣活(?:存帳戶明細|期存款)',t):
+        # Scope the expanded detail to its own immediately preceding row.
+        entries=list(re.finditer(r'IATM轉入\$('+number+r')(?![\d.,])',t))
+        selected=[]
+        for i,entry in enumerate(entries):
+            block=t[entry.end():entries[i+1].start() if i+1<len(entries) else len(t)]
+            sender=re.search(r'轉出帳號[^\d\n]*(\d{3})[^\n]*\n+(\d{8,20})(?=\n|$)',block)
+            times=list(re.finditer(r'交易時間\s*'+stamp,block))
+            if sender and len(times)==1 and normalized(times[0]):
+                selected.append((entry[1],sender[2][-4:],normalized(times[0])))
+        header=t[:entries[0].start()] if entries else ''
+        payees=re.findall(r'(?m)^(\d{8,20})$',header)
+        if len(selected)!=1 or len(set(payees))!=1:
+            return None
+        amount,payer,when=selected[0]
+        return dict(amount=str(money(amount.replace(',',''),positive=True)),when=when,
+                    payer_tail=payer,bank=None,payee_tail=payees[0][-5:],fee=None)
+    # The postal mobile web slip often omits all left-column labels. Require
+    # the full segmented payer, bank/account, transaction reference and date.
+    senders=re.findall(r'(?m)^[|｜]?(\d{6}-\d{7}-\d)(?=\n|$)',t)
+    payees=re.findall(r'(?m)^016高雄銀行\n(\d{8,20})(?=\n|$)',t)
+    references=re.findall(r'(?m)^\d{7}TR\d{6,16}(?=\n|$)',t)
+    times=list(re.finditer(stamp,t))
+    dates=re.findall(r'(?m)^(\d{3,4}/\d{1,2}/\d{1,2})$',t)
+    if (len(set(senders))!=1 or len(set(payees))!=1 or len(references)!=1
+            or len(times)!=1 or not normalized(times[0]) or not dates
+            or '跨行' not in t or re.search(r'餘額|可用|預約',t)):
+        return None
+    # Standalone dates must agree with the actual transaction date.
+    when=normalized(times[0])
+    try:
+        for value in dates:
+            y,mo,d=value.split('/')
+            if datetime(int(y)+(1911 if len(y)==3 else 0),int(mo),int(d)).strftime('%Y/%m/%d')!=when[:10]:
+                return None
+    except ValueError:
+        return None
+    amounts=re.findall(r'(?m)^(?:轉帳金額[:：]?)?\$?('+number+r')(?=\n|$)',t)
+    return dict(amount=str(money(amounts[0].replace(',',''),positive=True)) if len(set(amounts))==1 else None,
+                when=when,payer_tail=senders[0].replace('-','')[-4:],bank='高雄銀行',
+                payee_tail=payees[0][-5:],fee=None)
+
+
 def parse_receipt(raw):
     t = unicodedata.normalize('NFKC', raw)
     # Narrow label corrections seen on small mobile receipts. Do not replace
@@ -62,6 +119,9 @@ def parse_receipt(raw):
     for label, replacement in aliases:
         t=re.sub(r'(?im)^\s*'+label+r'(?=\s|[:：]|$)',replacement,t)
     t = re.sub(r'[ \t\u3000]+', '', t)
+    # This is a navigation button on the deposit history screen, not the
+    # status of its expanded incoming transaction.
+    t = t.replace('預約轉帳管理', '')
     number = r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?'
     # This bank layout has no 金額 label: amount, bank name, 016-account.
     # Low-resolution Chinese labels can be unreadable while digits survive.
@@ -71,6 +131,9 @@ def parse_receipt(raw):
     header_digits = header_candidates[0] if len(set(header_candidates)) == 1 else None
     if '匯款辨識' in t or re.search(r'轉帳失敗|匯款失敗|交易失敗|交易取消|匯款取消|預約轉帳|尚未完成|(?:轉帳|交易|匯款)(?:未完成|處理中)', t):
         return None
+    detailed = detail_receipt(t)
+    if detailed is not None or ('交易明細' in t and re.search(r'臺幣活(?:存帳戶明細|期存款)',t)):
+        return detailed
     if not header_digits and not re.search(r'轉帳|匯款|轉出|轉入|付款金額|收款資訊', t):
         return None  # Do not interpret screenshots of the bot or ordinary photos.
     bank_detail=all(label in t for label in ('轉帳日期','轉帳金額','跨行交易序號','收款行回覆戶名'))
@@ -222,6 +285,40 @@ def green_receipt_image(image):
     return crop
 
 
+def postal_receipt_image(image):
+    """Isolate a blue table header plus its thin vertical border in LINE.
+
+    A color match only chooses the OCR area. The strict postal parser still
+    requires sender, recipient, reference and time. Multiple panels are left
+    untouched rather than silently choosing one transaction.
+    """
+    probe=image.copy();probe.thumbnail((440,1000))
+    pixels=probe.load();bands=[];active=[]
+    def blue(x,y):
+        r,g,b=pixels[x,y]
+        return b>140 and g>100 and r<g*.75 and b>g*.95
+    for y in range(probe.height):
+        xs=[x for x in range(probe.width) if blue(x,y)]
+        if len(xs)>=probe.width*.22:
+            active.append((y,min(xs),max(xs)+1))
+        elif active:
+            bands.append(active);active=[]
+    if active:bands.append(active)
+    candidates=[]
+    for band in bands:
+        if not 3<=len(band)<=probe.height*.06:continue
+        left=round(sum(row[1] for row in band)/len(band));right=round(sum(row[2] for row in band)/len(band))
+        top=band[0][0];bottom=band[-1][0]+1
+        border=[y for y in range(top) if any(blue(x,y) for x in range(max(0,left-2),min(left+3,probe.width)))]
+        if len(border)<probe.height*.12:continue
+        start=min(border)
+        if not 1<=(bottom-start)/max(1,right-left)<=3:continue
+        candidates.append((left,start,right,min(probe.height,bottom+round((right-left)*.12))))
+    if len(candidates)!=1:return None
+    left,top,right,bottom=candidates[0];sx=image.width/probe.width;sy=image.height/probe.height
+    return image.crop((max(0,round((left-2)*sx)),max(0,round((top-round((right-left)*.12))*sy)),min(image.width,round((right+2)*sx)),min(image.height,round(bottom*sy))))
+
+
 def ocr_image(data):
     from PIL import Image, ImageOps, ImageFilter, ImageStat
     if not data or len(data) > MAX_BYTES:
@@ -237,6 +334,9 @@ def ocr_image(data):
             image = ImageOps.exif_transpose(source).convert('RGB')
             green=green_receipt_image(image)
             if green is not None:image=green
+            else:
+                postal=postal_receipt_image(image)
+                if postal is not None:image=postal
             image.thumbnail((1800, 2400))
             # Small LINE originals need scaling before Chinese segmentation,
             # not only after an initial failed pass. Keep memory bounded.
@@ -370,6 +470,8 @@ class Remittances:
         try:
             with conn.cursor(cursor_factory=self.service.dict_cursor) as cur:
                 account = self._account(cur, group, user, admin)
+                if account['customer']=='小余' and clean.get('payer_tail')=='8428':
+                    clean['payer_hint']='小魚常用郵局帳戶（末四碼8428）；仍須核對本筆實際入帳。'
                 # Fixed lock ordering prevents duplicate receipts across groups.
                 for key in sorted({digest, fingerprint} - {None}):
                     cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('remittance:'+key,))
@@ -483,6 +585,8 @@ def receipt_text(r):
     lines = [f'【匯款辨識｜{state}】', '金額：'+value('amount')+' 元', '時間：'+value('when'),
              '付款末四碼：'+value('payer_tail'), '收款：'+value('bank')+'／末五碼 '+value('payee_tail'),
              '手續費：'+value('fee')+' 元', '編號：'+r['reference']]
+    if r.get('payer_hint'):
+        lines += ['付款帳戶提示：'+r['payer_hint']]
     if r.get('confirmed_amount'):
         lines += ['管理員核對實收：'+r['confirmed_amount']+' 元']
     if r['state']==KINDS[0]:
