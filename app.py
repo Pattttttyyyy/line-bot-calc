@@ -8,6 +8,8 @@ from group_credit_handler import handle_group_credit, handle_group_credit_postba
 from sale_detail_helpers import sheet_sale_time, write_appended_sale_serials
 from sales_sheet_retry import append_sales_with_retry
 from stock_in_notes import extract_stock_in_note
+from reserved_inventory import (select_sale_stock, sale_reservation_note,
+                                undo_reserved_ids, insufficient_stock_message)
 import os
 import re
 import uuid
@@ -2839,23 +2841,10 @@ def sell_multiple_items(
 
                 quantity = requested["quantity"]
 
-                cur.execute(
-                    """
-                    SELECT id, serial
-                    FROM serials
-                    WHERE product_id = %s
-                      AND status = 'available'
-                    ORDER BY issue_priority DESC, id
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT %s
-                    """,
-                    (
-                        product["id"],
-                        quantity,
-                    ),
+                selected_ids = [r["id"] for item in prepared for r in item["rows"]]
+                rows, stock_status = select_sale_stock(
+                    cur, product, customer, quantity, selected_ids,
                 )
-
-                rows = cur.fetchall()
 
                 if len(rows) < quantity:
                     # 再查實際可用總數，讓錯誤訊息更清楚
@@ -2864,9 +2853,10 @@ def sell_multiple_items(
                         SELECT COUNT(*)
                         FROM serials
                         WHERE product_id = %s
-                          AND status = 'available'
+                          AND status = %s
+                          AND NOT (id = ANY(%s))
                         """,
-                        (product["id"],),
+                        (product["id"], stock_status, selected_ids),
                     )
 
                     available = cur.fetchone()["count"]
@@ -2879,6 +2869,7 @@ def sell_multiple_items(
                         "product": product,
                         "available": available,
                         "requested": quantity,
+                        "stock_status": stock_status,
                     }
 
                 prepared.append({
@@ -2963,14 +2954,16 @@ def sell_multiple_items(
                     group_id,
                     action_type,
                     ref_no,
-                    operator
+                    operator,
+                    note
                 )
-                VALUES (%s, 'sale', %s, %s)
+                VALUES (%s, 'sale', %s, %s, %s)
                 """,
                 (
                     context_id,
                     sale_batch_no,
                     operator,
+                    sale_reservation_note(prepared, customer),
                 ),
             )
 
@@ -3061,23 +3054,7 @@ def sell_serials(
         ) as cur:
 
             # 鎖住本次準備發出的序號
-            cur.execute(
-                """
-                SELECT id, serial
-                FROM serials
-                WHERE product_id = %s
-                  AND status = 'available'
-                ORDER BY issue_priority DESC, id
-                FOR UPDATE SKIP LOCKED
-                LIMIT %s
-                """,
-                (
-                    product["id"],
-                    quantity,
-                ),
-            )
-
-            rows = cur.fetchall()
+            rows, stock_status = select_sale_stock(cur, product, customer, quantity)
 
             if len(rows) < quantity:
                 conn.rollback()
@@ -3087,6 +3064,8 @@ def sell_serials(
                     "reason": "not_enough",
                     "available": len(rows),
                     "product": product,
+                    "requested": quantity,
+                    "stock_status": stock_status,
                 }
 
             order_no = create_order_no()
@@ -3153,14 +3132,16 @@ def sell_serials(
                     group_id,
                     action_type,
                     ref_no,
-                    operator
+                    operator,
+                    note
                 )
-                VALUES (%s, 'sale', %s, %s)
+                VALUES (%s, 'sale', %s, %s, %s)
                 """,
                 (
                     context_id,
                     order_no,
                     operator,
+                    sale_reservation_note([{"product": product, "rows": rows}], customer),
                 ),
             )
 
@@ -3170,9 +3151,9 @@ def sell_serials(
                 SELECT COUNT(*)
                 FROM serials
                 WHERE product_id = %s
-                  AND status = 'available'
+                  AND status = %s
                 """,
-                (product["id"],),
+                (product["id"], stock_status),
             )
 
             remaining = cur.fetchone()["count"]
@@ -3487,7 +3468,8 @@ def undo_last_action(
                     action_type,
                     ref_no,
                     operator,
-                    created_at
+                    created_at,
+                    note
                 FROM stock_actions
                 WHERE group_id = %s
                   AND undone = FALSE
@@ -3697,6 +3679,7 @@ def undo_last_action(
                 ]
 
                 items = []
+                sold_serial_ids = []
 
                 for order in orders:
 
@@ -3712,6 +3695,7 @@ def undo_last_action(
                     )
 
                     serial_rows = cur.fetchall()
+                    sold_serial_ids.extend(row["id"] for row in serial_rows)
 
                     items.append({
                         "product": {
@@ -3728,18 +3712,20 @@ def undo_last_action(
                         ],
                     })
 
+                reserved_ids = undo_reserved_ids(action.get("note"), sold_serial_ids)
                 cur.execute(
                     """
                     UPDATE serials
                     SET
-                        status = 'available',
+                        status = CASE WHEN id = ANY(%s)
+                                      THEN 'reserved_feifei' ELSE 'available' END,
                         sold_to = NULL,
                         order_no = NULL,
                         sold_at = NULL,
                         operator = NULL
                     WHERE order_no = ANY(%s)
                     """,
-                    (order_nos,),
+                    (reserved_ids, order_nos),
                 )
 
                 cur.execute(
@@ -4954,12 +4940,7 @@ def handle_message(event):
                 ):
                     reply(
                         event,
-                        f"⚠️ "
-                        f"{result['product']['code']} "
-                        f"庫存不足\n"
-                        f"需要：{result['requested']} 張\n"
-                        f"目前可用：{result['available']} 張\n\n"
-                        f"整筆沒有出庫。"
+                        insufficient_stock_message(result)
                     )
                     return
 
@@ -5159,11 +5140,7 @@ def handle_message(event):
                 ):
                     reply(
                         event,
-                        f"⚠️ "
-                        f"{result['product']['code']} "
-                        f"庫存不足\n"
-                        f"目前可用："
-                        f"{result['available']} 張"
+                        insufficient_stock_message(result)
                     )
                     return
 
@@ -5946,3 +5923,4 @@ def handle_group_credit_button(event):
 # With gunicorn --preload this completes before its listening socket opens.
 # Numeric duration only: no configuration, credentials or business data.
 print('BOT_APPLICATION_READY_MS', round((perf_counter()-_application_boot_started)*1000), flush=True)
+

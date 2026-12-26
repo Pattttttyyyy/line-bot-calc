@@ -27,7 +27,7 @@ class PostgreSQLTests(unittest.TestCase):
     def setUpClass(cls):
         sql('''CREATE TABLE products(id SERIAL PRIMARY KEY,code TEXT UNIQUE NOT NULL,active BOOLEAN DEFAULT TRUE,name TEXT DEFAULT '');
         CREATE TABLE serials(issue_priority INTEGER NOT NULL DEFAULT 0,id SERIAL PRIMARY KEY,product_id INTEGER REFERENCES products(id),serial TEXT UNIQUE NOT NULL,status TEXT NOT NULL,sold_to TEXT,order_no TEXT,sold_at TIMESTAMPTZ,operator TEXT,batch_no TEXT);
-        CREATE TABLE stock_actions(id SERIAL PRIMARY KEY,group_id TEXT,action_type TEXT,ref_no TEXT,operator TEXT,note TEXT);
+        CREATE TABLE stock_actions(id SERIAL PRIMARY KEY,group_id TEXT,action_type TEXT,ref_no TEXT,operator TEXT,note TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),undone BOOLEAN NOT NULL DEFAULT FALSE,undone_at TIMESTAMPTZ,undone_by TEXT);
         CREATE TABLE transactions(id SERIAL PRIMARY KEY,order_no TEXT UNIQUE,product_id INTEGER REFERENCES products(id),sold_to TEXT,quantity INTEGER,operator TEXT,group_id TEXT,sale_batch_no TEXT,unit_price NUMERIC,sale_amount NUMERIC,created_at TIMESTAMPTZ DEFAULT now());''')
         sql(Path(__file__).with_name('migration.sql').read_text())
         sql(Path(__file__).with_name('migration_cancel.sql').read_text())
@@ -55,19 +55,96 @@ class PostgreSQLTests(unittest.TestCase):
         sale=self.buy(qty=3)
         self.assertEqual(sale['items'][0]['serials'],[before[i][1] for i in (2,3,0)])
     def test_legacy_issue_priority_precedes_fifo(self):
+        from reserved_inventory import select_sale_stock
         tree=ast.parse(Path(__file__).with_name('app.py').read_text())
-        queries=[]
-        for fn in tree.body:
-            if isinstance(fn,ast.FunctionDef):
-                for node in ast.walk(fn):
-                    if isinstance(node,ast.Constant) and isinstance(node.value,str):
-                        q=node.value
-                        if 'SELECT id, serial' in q and "status = 'available'" in q and 'FOR UPDATE SKIP LOCKED' in q:
-                            queries.append(q)
-        self.assertEqual(len(queries),2)
+        for name in ('sell_serials','sell_multiple_items'):
+            fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
+            self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+                                and n.func.id=='select_sale_stock' for n in ast.walk(fn)))
         sql('UPDATE serials SET issue_priority=10 WHERE id=4')
-        for query in queries:
-            self.assertEqual(sql(query,(1,2),True)[0][0],4)
+        with connect() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            rows,status=select_sale_stock(cur,dict(id=1,code='MY1000'),'其他',2)
+            self.assertEqual(rows[0]['id'],4)
+            self.assertEqual(status,'available')
+
+    def legacy_inventory(self):
+        import reserved_inventory,re
+        ns={name:getattr(reserved_inventory,name) for name in
+            ('select_sale_stock','sale_reservation_note','undo_reserved_ids')}
+        ns.update(get_db=connect,RealDictCursor=RealDictCursor,find_product=product,
+                  create_order_no=lambda:'TX_RESERVED_'+uuid.uuid4().hex,
+                  split_text_chunks=lambda t:[t],re=re)
+        tree=ast.parse(Path(__file__).with_name('app.py').read_text())
+        for name in ('sell_serials','sell_multiple_items','undo_last_action'):
+            fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
+            exec(compile(ast.Module(body=[fn],type_ignores=[]),'<legacy-inventory>','exec'),ns)
+        return ns
+
+    def seed_feifei_reservation(self):
+        sql("INSERT INTO serials(product_id,serial,status) VALUES (3,'FAKE_RESERVED_A','reserved_feifei'),(3,'FAKE_RESERVED_B','reserved_feifei'),(3,'FAKE_PUBLIC','available')")
+
+    def test_feifei_aliases_take_reserved_only_and_write_transactions(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        for customer in ('飛','飛飛'):
+            r=ns['sell_multiple_items'](USER,GROUP,customer,[dict(product_text='貝1000',quantity=1)])
+            self.assertTrue(r['ok']);self.assertTrue(r['items'][0]['serials'][0].startswith('FAKE_RESERVED_'))
+        self.assertEqual(sql("SELECT status FROM serials WHERE serial='FAKE_PUBLIC'",fetch=True)[0][0],'available')
+        self.assertEqual(sql('SELECT sum(quantity) FROM transactions',fetch=True)[0][0],2)
+
+    def test_feifei_over_quota_cannot_fall_back_to_public_stock(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        for fn in ('sell_serials','sell_multiple_items'):
+            args=('貝1000',3) if fn=='sell_serials' else ([dict(product_text='貝1000',quantity=3)],)
+            r=ns[fn](USER,GROUP,'飛',*args)
+            self.assertFalse(r['ok']);self.assertEqual(r['stock_status'],'reserved_feifei')
+            self.assertEqual(r['available'],2)
+        self.assertEqual(sql('SELECT count(*) FROM transactions',fetch=True)[0][0],0)
+
+    def test_regular_sale_cannot_take_feifei_reserved_stock(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        r=ns['sell_serials'](USER,GROUP,'培','貝1000',1)
+        self.assertTrue(r['ok']);self.assertEqual(r['serials'],['FAKE_PUBLIC'])
+        r=ns['sell_multiple_items'](USER,GROUP,'培',[dict(product_text='貝1000',quantity=1)])
+        self.assertFalse(r['ok']);self.assertEqual(r['available'],0)
+        self.assertEqual(sql("SELECT count(*) FROM serials WHERE status='reserved_feifei'",fetch=True)[0][0],2)
+
+    def test_mixed_reservation_order_rolls_back_when_any_item_is_short(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        r=ns['sell_multiple_items'](USER,GROUP,'飛',[dict(product_text='貝1000',quantity=1),dict(product_text='MY3000',quantity=1)])
+        self.assertFalse(r['ok']);self.assertEqual(sql('SELECT count(*) FROM transactions',fetch=True)[0][0],0)
+        self.assertEqual(sql("SELECT count(*) FROM serials WHERE status='reserved_feifei'",fetch=True)[0][0],2)
+
+    def test_reserved_undo_returns_to_reserved_and_other_cards_to_public(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        r=ns['sell_multiple_items'](USER,GROUP,'飛',[dict(product_text='貝1000',quantity=2),dict(product_text='MY1000',quantity=1)])
+        self.assertTrue(r['ok']);self.assertEqual(sql("SELECT count(*) FROM serials WHERE status='reserved_feifei'",fetch=True)[0][0],0)
+        self.assertTrue(ns['undo_last_action'](GROUP,USER)['ok'])
+        self.assertEqual(sql("SELECT count(*) FROM serials WHERE status='reserved_feifei'",fetch=True)[0][0],2)
+        self.assertEqual(sql("SELECT count(*) FROM serials WHERE product_id=1 AND status='available'",fetch=True)[0][0],4)
+        self.assertEqual(sql('SELECT count(*) FROM transactions',fetch=True)[0][0],0)
+
+    def test_reserved_single_sale_and_undo_preserve_pool(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        r=ns['sell_serials'](USER,GROUP,'飛飛','貝1000',1)
+        self.assertTrue(r['ok']);self.assertEqual(r['remaining'],1)
+        self.assertTrue(ns['undo_last_action'](GROUP,USER)['ok'])
+        self.assertEqual(sql("SELECT count(*) FROM serials WHERE status='reserved_feifei'",fetch=True)[0][0],2)
+
+    def test_repeated_product_lines_allocate_distinct_reserved_cards(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        r=ns['sell_multiple_items'](USER,GROUP,'飛',[dict(product_text='貝1000',quantity=1)]*2)
+        self.assertTrue(r['ok'])
+        self.assertEqual(len({v for item in r['items'] for v in item['serials']}),2)
+        self.assertTrue(ns['undo_last_action'](GROUP,USER)['ok'])
+
+    def test_concurrent_feifei_sales_never_oversell_or_use_public_pool(self):
+        self.seed_feifei_reservation();ns=self.legacy_inventory()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results=list(pool.map(lambda i:ns['sell_serials'](USER,GROUP,'飛','貝1000',1),range(3)))
+        success=[r for r in results if r['ok']]
+        self.assertEqual(len(success),2)
+        self.assertEqual(len({v for r in success for v in r['serials']}),2)
+        self.assertEqual(sql("SELECT status FROM serials WHERE serial='FAKE_PUBLIC'",fetch=True)[0][0],'available')
     def test_ledger_only_group_isolation_and_remittance(self):
         from remittance import Remittances
         group='group:C'+'e'*32
@@ -1420,4 +1497,5 @@ class DailyReportPostgreSQLTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main(verbosity=2)
+
 
